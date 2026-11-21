@@ -85,7 +85,8 @@ pub struct Record {
     pub name: String,
     #[serde(rename = "type")]
     pub record_type: String,
-    pub ttl: Option<u32>,
+    /// The API sends this as a number on some calls and a string on others.
+    pub ttl: Option<TtlType>,
     pub prio: Option<u32>,
     pub content: String,
     pub domain_id: Option<u32>,
@@ -127,4 +128,38 @@ pub struct RecordUpdate {
     pub ttl: Option<i64>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub prio: Option<i64>,
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{Record, TtlType};
+
+    #[test]
+    fn a_record_update_response_accepts_a_string_ttl() {
+        let body = serde_json::json!({
+            "id": 9,
+            "name": "www",
+            "type": "A",
+            "ttl": "3600",
+            "prio": null,
+            "content": "203.0.113.10",
+            "domain_id": 4
+        });
+        let record: Record = serde_json::from_value(body).unwrap();
+        assert_eq!(record.ttl, Some(TtlType::StringKey("3600".into())));
+        assert_eq!(record.prio, None);
+    }
+
+    #[test]
+    fn a_numeric_record_ttl_stays_a_number() {
+        let body = serde_json::json!({
+            "id": 9,
+            "name": "www",
+            "type": "A",
+            "ttl": 3600,
+            "content": "203.0.113.10"
+        });
+        let record: Record = serde_json::from_value(body).unwrap();
+        assert_eq!(record.ttl, Some(TtlType::IntegerKey(3600)));
+    }
 }

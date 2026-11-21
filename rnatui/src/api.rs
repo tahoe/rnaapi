@@ -997,7 +997,7 @@ fn dns_record(record: Record) -> DnsRecord {
         name: record.name,
         record_type: record.record_type,
         content: record.content,
-        ttl: record.ttl,
+        ttl: record_ttl(record.ttl),
         prio: record.prio,
     }
 }
@@ -1015,6 +1015,14 @@ fn record_lines(records: &[DnsRecord]) -> Vec<String> {
             .collect(),
         12,
     )
+}
+
+fn record_ttl(ttl: Option<rnaapi::endpoints::TtlType>) -> Option<u32> {
+    match ttl {
+        Some(rnaapi::endpoints::TtlType::IntegerKey(value)) => Some(value),
+        Some(rnaapi::endpoints::TtlType::StringKey(value)) => value.parse().ok(),
+        None => None,
+    }
 }
 
 fn ttl_text(ttl: &rnaapi::endpoints::TtlType) -> String {
