@@ -5,11 +5,12 @@ license.workspace = true
 edition.workspace = true
 description.workspace = true
 repository.workspace = true
+documentation = "https://docs.rs/rnacli"
 readme = "README.md"
 
 [dependencies]
 clap = { version = "4.5.51", features = ["derive"] }
-rnaapi = { path = "../rnaapi_lib", version = "2.2.9" }
+rnaapi = { path = "../rnaapi_lib", version = "2.2.10" }
 tokio = { version = "1.48.0", features = ["macros", "rt-multi-thread"] }
 anyhow = "1.0.100"
 clap_complete = "4.5"

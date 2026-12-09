@@ -5,6 +5,7 @@ license.workspace = true
 edition.workspace = true
 description.workspace = true
 repository.workspace = true
+documentation = "https://docs.rs/rnaapi_derive"
 
 [dependencies]
 proc-macro2 = "1.0.106"
