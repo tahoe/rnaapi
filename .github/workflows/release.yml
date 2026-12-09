@@ -157,7 +157,7 @@ jobs:
           cat > "${RUNNER_TEMP}/build-apk.sh" <<'EOF'
           #!/bin/sh
           set -eu
-          apk add alpine-sdk openssl-dev pkgconf sudo
+          apk add alpine-sdk openssl-dev openssl-libs-static pkgconf sudo
           adduser -D builder
           addgroup builder abuild
           echo 'builder ALL=(ALL) NOPASSWD:ALL' >> /etc/sudoers
