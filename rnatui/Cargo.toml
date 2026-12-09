@@ -6,7 +6,7 @@ edition.workspace = true
 description = "NetActuate API terminal interface"
 repository.workspace = true
 readme = "README.md"
-publish = false
+publish = true
 
 [dependencies]
 anyhow = "1.0.100"
