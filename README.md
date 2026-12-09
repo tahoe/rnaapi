@@ -48,3 +48,5 @@ cp -f target/release/rnacli target/release/rnatui ~/.cargo/bin/
 ```
 
 A push of a `v*` tag publishes a GitHub release with the Linux `rnacli` and `rnatui` binaries and a `.deb` that installs both under `/usr/bin`.
+
+That release also includes an arm64 deb, an RPM, an Arch package, and an Alpine apk.

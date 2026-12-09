@@ -1848,7 +1848,7 @@ dependencies = [
 
 [[package]]
 name = "rnaapi"
-version = "2.2.4"
+version = "2.2.5"
 dependencies = [
  "anyhow",
  "dotenvy",
@@ -1865,7 +1865,7 @@ dependencies = [
 
 [[package]]
 name = "rnaapi_derive"
-version = "2.2.4"
+version = "2.2.5"
 dependencies = [
  "proc-macro2",
  "quote",
@@ -1874,7 +1874,7 @@ dependencies = [
 
 [[package]]
 name = "rnacli"
-version = "2.2.4"
+version = "2.2.5"
 dependencies = [
  "anyhow",
  "chrono",
@@ -1887,7 +1887,7 @@ dependencies = [
 
 [[package]]
 name = "rnatui"
-version = "2.2.4"
+version = "2.2.5"
 dependencies = [
  "anyhow",
  "arboard",
