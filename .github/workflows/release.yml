@@ -251,3 +251,45 @@ jobs:
           gh release upload "${TAG}" "${ASSET_DIR}"/* \
             --repo "${GITHUB_REPOSITORY}" \
             --clobber
+
+  crates-io:
+    needs:
+      - linux
+      - macos
+    runs-on: ubuntu-latest
+    permissions:
+      id-token: write
+      contents: read
+    steps:
+      - uses: actions/checkout@v5
+        with:
+          ref: ${{ github.ref_name }}
+
+      - uses: dtolnay/rust-toolchain@stable
+
+      - name: Install build packages
+        run: sudo apt-get update && sudo apt-get install -y pkg-config libssl-dev
+
+      - uses: rust-lang/crates-io-auth-action@v1
+        id: auth
+
+      - name: Publish crates that are not already on crates.io
+        env:
+          CARGO_REGISTRY_TOKEN: ${{ steps.auth.outputs.token }}
+        run: |
+          set -eu
+          version=$(sed -n 's/^version = "\(.*\)"/\1/p' Cargo.toml)
+          for crate in rnaapi_derive rnaapi rnacli rnatui; do
+            code=$(curl -sS -o /dev/null -w '%{http_code}' \
+              -A 'rnaapi-release' \
+              "https://crates.io/api/v1/crates/${crate}/${version}")
+            if [ "${code}" = "200" ]; then
+              echo "${crate} ${version} is already on crates.io"
+              continue
+            fi
+            if [ "${code}" != "404" ]; then
+              echo "crates.io lookup for ${crate} ${version} returned ${code}" >&2
+              exit 1
+            fi
+            cargo publish -p "${crate}"
+          done
