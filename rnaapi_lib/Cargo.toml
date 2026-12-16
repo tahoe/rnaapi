@@ -9,7 +9,7 @@ documentation = "https://docs.rs/rnaapi"
 readme = "README.md"
 
 [dependencies]
-rnaapi_derive = { path = "../rnaapi_derive", version = "2.2.10" }
+rnaapi_derive = { path = "../rnaapi_derive", version = "2.3.0" }
 hickory-resolver = "0.25.2"
 reqwest = "0.12.28"
 reqwest-hickory-resolver = "0.2.0"

@@ -1,9 +1,12 @@
+//! Command definitions for the `rnacli` binary.
+
 use anyhow::{Context, Result, bail};
 use clap::{Args, Parser, Subcommand};
 use clap_complete::Shell;
 use std::io::BufRead;
 use std::{env, fs, io, path};
 
+/// First public key from a file in `~/.ssh`.
 pub fn get_pub_key(filepath: &str) -> Result<String> {
     let home = env::var_os("HOME")
         .map(path::PathBuf::from)
@@ -29,7 +32,9 @@ pub fn get_pub_key(filepath: &str) -> Result<String> {
 /// Key material for `rnacli new ssh`.
 #[derive(Debug)]
 pub struct NewSshKey {
+    /// Key name.
     pub name: String,
+    /// Public key text.
     pub ssh_key: String,
     /// Private key path when this call generated a new pair.
     pub private_path: Option<path::PathBuf>,
@@ -161,88 +166,108 @@ pub fn new_ssh_key(file: Option<&str>) -> Result<NewSshKey> {
 #[command(version, about)]
 #[command(arg_required_else_help(true))]
 pub struct Cli {
+    /// Endpoint command.
     #[command(subcommand)]
     pub cmd: Option<Commands>,
 }
 
+/// Endpoint commands for `rnacli <endpoint> <action>`.
 #[derive(Subcommand, Debug)]
+#[command(about = "NetActuate API client library and cli program")]
 pub enum Commands {
     /// Cloud server.
     #[command(visible_alias = "srv")]
     Server {
+        /// Action.
         #[command(subcommand)]
         cmd: ServerCommands,
     },
     /// Dedicated server power.
     Dedicated {
+        /// Action.
         #[command(subcommand)]
         cmd: DedicatedCommands,
     },
     /// DNS zones.
     Dns {
+        /// Action.
         #[command(subcommand)]
         cmd: DnsCommands,
     },
     /// Account SSH keys.
     Ssh {
+        /// Action.
         #[command(subcommand)]
         cmd: SshCommands,
     },
     /// Server jobs.
     Job {
+        /// Action.
         #[command(subcommand)]
         cmd: JobCommands,
     },
     /// Server addresses.
     Ip {
+        /// Action.
         #[command(subcommand)]
         cmd: IpCommands,
     },
     /// Monthly bandwidth.
     #[command(visible_alias = "bw")]
     Bandwidth {
+        /// Action.
         #[command(subcommand)]
         cmd: BandwidthCommands,
     },
     /// Invoices.
     #[command(visible_alias = "inv")]
     Invoice {
+        /// Action.
         #[command(subcommand)]
         cmd: InvoiceCommands,
     },
     /// Plans at a location.
     #[command(visible_alias = "sz")]
     Sizes {
+        /// Action.
         #[command(subcommand)]
         cmd: SizesCommands,
     },
     /// Locations.
     #[command(visible_alias = "loc")]
     Location {
+        /// Action.
         #[command(subcommand)]
         cmd: LocationCommands,
     },
     /// Images.
     #[command(visible_alias = "img")]
     Image {
+        /// Action.
         #[command(subcommand)]
         cmd: ImageCommands,
     },
     /// Account.
     Account {
+        /// Action.
         #[command(subcommand)]
         cmd: AccountCommands,
     },
     /// A public key file under ~/.ssh.
     Pubkey {
+        /// Action.
         #[command(subcommand)]
         cmd: PubkeyCommands,
     },
     /// generate completions
     #[command(visible_alias = "gen")]
-    GenerateCompletions { shell: Shell },
+    GenerateCompletions {
+        /// Shell to write completions for.
+        shell: Shell,
+    },
 }
 
+/// Cloud server.
 #[derive(Subcommand, Debug)]
 pub enum ServerCommands {
     /// List servers, or one server when `-m` is set.
@@ -283,6 +308,7 @@ pub enum ServerCommands {
     Reboot(PowerTarget),
 }
 
+/// Dedicated server power.
 #[derive(Subcommand, Debug)]
 pub enum DedicatedCommands {
     /// Start a dedicated server.
@@ -295,6 +321,7 @@ pub enum DedicatedCommands {
     Reboot(PowerTarget),
 }
 
+/// DNS zones.
 #[derive(Subcommand, Debug)]
 pub enum DnsCommands {
     /// List zones, or one zone when `-i` is set.
@@ -305,6 +332,7 @@ pub enum DnsCommands {
     },
 }
 
+/// Account SSH keys.
 #[derive(Subcommand, Debug)]
 pub enum SshCommands {
     /// List SSH keys, or one key when `-i` is set.
@@ -322,35 +350,43 @@ pub enum SshCommands {
     },
 }
 
+/// Server jobs.
 #[derive(Subcommand, Debug)]
 pub enum JobCommands {
     /// List jobs for a server, or one job.
     Get {
+        /// Package id.
         #[arg(short, long)]
         mbpkgid: u32,
+        /// Job id.
         #[arg(short, long, default_value_t = 0)]
         jobid: u32,
     },
 }
 
+/// Server addresses.
 #[derive(Subcommand, Debug)]
 pub enum IpCommands {
     /// List addresses for a server.
     Get {
+        /// Package id.
         #[arg(short, long)]
         mbpkgid: u32,
     },
 }
 
+/// Monthly bandwidth.
 #[derive(Subcommand, Debug)]
 pub enum BandwidthCommands {
     /// Monthly bandwidth for a server.
     Get {
+        /// Package id.
         #[arg(short, long)]
         mbpkgid: u32,
     },
 }
 
+/// Invoices.
 #[derive(Subcommand, Debug)]
 pub enum InvoiceCommands {
     /// Recent invoices.
@@ -361,6 +397,7 @@ pub enum InvoiceCommands {
     },
 }
 
+/// Plans at a location.
 #[derive(Subcommand, Debug)]
 pub enum SizesCommands {
     /// Plans at a location.
@@ -371,6 +408,7 @@ pub enum SizesCommands {
     },
 }
 
+/// Locations.
 #[derive(Subcommand, Debug)]
 pub enum LocationCommands {
     /// List locations, or one location when `-i` is set.
@@ -381,18 +419,21 @@ pub enum LocationCommands {
     },
 }
 
+/// Images.
 #[derive(Subcommand, Debug)]
 pub enum ImageCommands {
     /// List images.
     Get,
 }
 
+/// Account.
 #[derive(Subcommand, Debug)]
 pub enum AccountCommands {
     /// Account details.
     Get,
 }
 
+/// A public key file under ~/.ssh.
 #[derive(Subcommand, Debug)]
 pub enum PubkeyCommands {
     /// Print the first public key from a file in ~/.ssh.
@@ -413,6 +454,7 @@ fn parse_cancel_type(raw: &str) -> Result<String, String> {
     }
 }
 
+/// Package id and force flag for a power command.
 #[derive(Args, Debug)]
 pub struct PowerTarget {
     /// Package id.
@@ -426,47 +468,66 @@ pub struct PowerTarget {
 /// Fields for `POST cloud/server/buy_build` and `POST cloud/server/build/{mbpkgid}`.
 #[derive(Args, Debug, Default)]
 pub struct BuildArgs {
+    /// Plan.
     #[arg(long)]
     pub plan: Option<String>,
+    /// Location id.
     #[arg(long)]
     pub location: Option<i64>,
+    /// Image id.
     #[arg(long)]
     pub image: Option<i64>,
+    /// Server name.
     #[arg(long)]
     pub fqdn: Option<String>,
+    /// SSH public key.
     #[arg(long)]
     pub ssh_key: Option<String>,
+    /// SSH key id.
     #[arg(long)]
     pub ssh_key_id: Option<i64>,
+    /// Root password.
     #[arg(long)]
     pub password: Option<String>,
+    /// Package billing.
     #[arg(long)]
     pub package_billing: Option<String>,
+    /// Billing contract id.
     #[arg(long)]
     pub package_billing_contract_id: Option<String>,
+    /// Cloud config.
     #[arg(long)]
     pub cloud_config: Option<String>,
+    /// Script content.
     #[arg(long)]
     pub script_content: Option<String>,
+    /// Script type.
     #[arg(long)]
     pub script_type: Option<String>,
+    /// Extra parameters.
     #[arg(long)]
     pub params: Option<String>,
+    /// Tag.
     #[arg(long)]
     pub tag: Option<String>,
+    /// Tags.
     #[arg(long)]
     pub tag_list: Vec<String>,
+    /// Cloud pool id.
     #[arg(long)]
     pub cloud_pool_id: Option<i64>,
+    /// VPC id.
     #[arg(long)]
     pub vpc_id: Option<i64>,
 }
 
+/// Fields for `POST cloud/server/build/{mbpkgid}`.
 #[derive(Args, Debug)]
 pub struct RebuildArgs {
     /// Package id. This is the `{mbpkgid}` in `cloud/server/build/{mbpkgid}`.
     #[arg(short, long)]
     pub mbpkgid: u32,
+    /// Build fields.
     #[command(flatten)]
     pub build: BuildArgs,
 }

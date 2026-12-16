@@ -7,6 +7,7 @@ use crate::{EndpointGetAll, EndpointGetOne, EndpointWrite};
 
 use super::flex;
 
+/// `secrets/lists`.
 #[derive(
     Clone,
     Debug,
@@ -28,6 +29,7 @@ pub struct SecretList {
     pub name: String,
 }
 
+/// `secrets/lists/{}/values`.
 #[derive(
     Clone,
     Debug,
@@ -58,11 +60,13 @@ pub struct SecretListValue {
 #[getone(path = "secrets/all-values")]
 pub struct SecretValues(pub Vec<SecretListValue>);
 
+/// Body for `POST secrets/lists` and `POST secrets/lists/{}`.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct SecretListName {
     pub name: String,
 }
 
+/// Body for `POST secrets/lists/{}/values` and `POST secrets/lists/{}/values/{}`.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct SecretValueBody {
     pub secret_key: String,

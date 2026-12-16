@@ -132,6 +132,7 @@ fn emit(
         quote!(client.get_data(&format!(#path, #(#names),*)).await?)
     };
     let method = Ident::new(if list { "list" } else { "get" }, ident.span());
+    let doc = format!("`GET {}`.", path.value());
     let output = if list {
         quote!(Vec<#ident>)
     } else {
@@ -155,6 +156,7 @@ fn emit(
 
     quote! {
         impl #ident {
+            #[doc = #doc]
             pub async fn #method(
                 client: &crate::NaClient,
                 #(#params),*
@@ -166,11 +168,13 @@ fn emit(
     }
 }
 
+/// Derive `get` from `#[getone(path = "...")]`.
 #[proc_macro_derive(EndpointGetOne, attributes(getone))]
 pub fn endpointgetone_derive_macro(item: TokenStream) -> TokenStream {
     expand(item, "getone", false)
 }
 
+/// Derive `list` from `#[getall(path = "...")]`.
 #[proc_macro_derive(EndpointGetAll, attributes(getall))]
 pub fn endpointgetall_derive_macro(item: TokenStream) -> TokenStream {
     expand(item, "getall", true)
@@ -360,6 +364,7 @@ fn emit_write(ident: &Ident, attr: &WriteAttr) -> proc_macro2::TokenStream {
     } else {
         quote!(None)
     };
+    let doc = format!("`{} {}`.", http, path.value());
     let output = match &attr.returns {
         Some(ty) => quote!(#ty),
         None => quote!(#ident),
@@ -378,6 +383,7 @@ fn emit_write(ident: &Ident, attr: &WriteAttr) -> proc_macro2::TokenStream {
         }
     };
     quote! {
+        #[doc = #doc]
         pub async fn #method_name(
             client: &crate::NaClient,
             #(#params,)*
@@ -398,6 +404,7 @@ fn is_unit(ty: &Type) -> bool {
     matches!(ty, Type::Tuple(tuple) if tuple.elems.is_empty())
 }
 
+/// Derive a write method from `#[write(post, name = "...", path = "...")]`.
 #[proc_macro_derive(EndpointWrite, attributes(write))]
 pub fn endpoint_write_derive_macro(item: TokenStream) -> TokenStream {
     expand_writes(item)

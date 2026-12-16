@@ -7,6 +7,7 @@ use std::env as std_env;
 
 use crate::errors::NaApiError;
 
+/// `API_KEY` and `API_ADDRESS`.
 #[derive(Debug, Deserialize)]
 pub struct Settings {
     pub api_key: String,
@@ -17,6 +18,7 @@ impl Settings {
     /// Default NetActuate API root. `API_ADDRESS` overrides this.
     pub const API_ADDRESS: &str = "https://vapi2.netactuate.com/api/";
 
+    /// Read `API_KEY` and `API_ADDRESS` from the environment.
     pub fn new() -> Result<Settings, NaApiError> {
         dotenv().ok();
         Ok(Settings {

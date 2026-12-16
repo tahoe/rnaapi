@@ -7,6 +7,7 @@ use crate::{EndpointGetAll, EndpointGetOne, EndpointWrite};
 
 use super::flex;
 
+/// `firewall/sets`.
 #[derive(
     Clone,
     Debug,
@@ -42,6 +43,7 @@ pub struct FirewallSet {
     pub last_updated: String,
 }
 
+/// Match options on `firewall/sets/{}/rules`.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub struct FirewallMatchOptions {
@@ -49,6 +51,7 @@ pub struct FirewallMatchOptions {
     pub icmp_type: String,
 }
 
+/// Match criteria on `firewall/sets/{}/rules`.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub struct FirewallMatchCriteria {
@@ -66,6 +69,7 @@ pub struct FirewallMatchCriteria {
     pub options: Option<FirewallMatchOptions>,
 }
 
+/// `firewall/sets/{}/rules`.
 #[derive(
     Clone,
     Debug,
@@ -99,6 +103,7 @@ pub struct FirewallRule {
     pub last_updated: String,
 }
 
+/// `firewall/external-ipsets`.
 #[derive(
     Clone,
     Debug,
@@ -119,6 +124,7 @@ pub struct FirewallExternalIpSet {
     pub description: String,
 }
 
+/// `firewall/manage/enabled`.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize, EndpointGetOne)]
 #[serde(rename_all = "snake_case")]
 #[getone(path = "firewall/manage/enabled")]
@@ -127,6 +133,7 @@ pub struct FirewallManageEnabled {
     pub enabled: bool,
 }
 
+/// `firewall/sets/{}/vm-list`.
 #[derive(
     Clone,
     Debug,
@@ -172,6 +179,7 @@ pub struct FirewallAvailableVms(pub Vec<FirewallSetVm>);
 #[getone(path = "firewall/sets/vm/{}/related", mbpkgid: u32)]
 pub struct FirewallRelatedVms(pub Vec<FirewallSetVm>);
 
+/// Body for `POST firewall/sets` and `PUT firewall/sets/{}`.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct FirewallSetBody {
     pub name: String,
@@ -179,6 +187,7 @@ pub struct FirewallSetBody {
     pub enabled: bool,
 }
 
+/// Body for `POST firewall/sets/{}/rules` and `PUT firewall/{}/{}`.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct FirewallRuleBody {
     pub ip_version: String,
@@ -193,6 +202,7 @@ pub struct FirewallRuleBody {
     pub match_criteria: Option<FirewallMatchCriteria>,
 }
 
+/// Body for `POST firewall/sets/{}/rules/re-order`.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct ReorderFirewallRules {
     pub move_id: i64,
@@ -202,6 +212,7 @@ pub struct ReorderFirewallRules {
     pub before_id: Option<i64>,
 }
 
+/// One VM for `POST firewall/sets/{}/vm/attach`.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct AttachFirewallVm {
     pub mbpkgid: i64,
@@ -209,6 +220,7 @@ pub struct AttachFirewallVm {
     pub set_priority: i64,
 }
 
+/// Body for `POST firewall/sets/{}/vm/attach`.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct AttachFirewallVms {
     pub vm_list: Vec<AttachFirewallVm>,

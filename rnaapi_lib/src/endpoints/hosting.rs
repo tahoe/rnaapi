@@ -5,6 +5,7 @@ use serde::{Deserialize, Serialize};
 
 use crate::EndpointGetOne;
 
+/// Details on `colo/package/{}`.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub struct PackageDetails {
@@ -16,6 +17,7 @@ pub struct PackageDetails {
     pub agg_bw_mbpkgid: String,
 }
 
+/// `colo/package/{}`.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize, EndpointGetOne)]
 #[serde(rename_all = "snake_case")]
 #[getone(path = "colo/package/{}", mbpkgid: u32)]
@@ -38,6 +40,7 @@ pub struct ColocationPackages(
     pub std::collections::HashMap<String, ColocationPackage>,
 );
 
+/// `transit/package/{}`.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize, EndpointGetOne)]
 #[serde(rename_all = "snake_case")]
 #[getone(path = "transit/package/{}", mbpkgid: u32)]

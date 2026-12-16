@@ -5,6 +5,7 @@ use serde::{Deserialize, Serialize};
 
 use crate::{EndpointGetAll, EndpointGetOne};
 
+/// `ddos/attacks`.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize, EndpointGetAll)]
 #[serde(rename_all = "snake_case")]
 #[getall(path = "ddos/attacks")]
@@ -29,6 +30,7 @@ pub struct DdosAttack {
 #[getone(path = "ddos/attacks/active")]
 pub struct DdosActiveAttacks(pub Vec<DdosAttack>);
 
+/// `ddos/dashboard`.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize, EndpointGetOne)]
 #[serde(rename_all = "snake_case")]
 #[getone(path = "ddos/dashboard")]
@@ -41,6 +43,7 @@ pub struct DdosDashboard {
     pub period: i64,
 }
 
+/// `ddos/rules`.
 #[derive(
     Clone,
     Debug,
@@ -63,6 +66,7 @@ pub struct DdosRule {
     pub rules: Vec<DdosRuleAction>,
 }
 
+/// Prefix on `ddos/rules`.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub struct DdosRulePrefix {
@@ -73,6 +77,7 @@ pub struct DdosRulePrefix {
     pub allowed_pps: i64,
 }
 
+/// Action on `ddos/rules`.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub struct DdosRuleAction {

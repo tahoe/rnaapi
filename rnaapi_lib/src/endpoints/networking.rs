@@ -7,6 +7,7 @@ use crate::{EndpointGetAll, EndpointGetOne, EndpointWrite};
 
 use super::flex;
 
+/// `cloud/networking/vlans`.
 #[derive(
     Clone,
     Debug,
@@ -32,6 +33,7 @@ pub struct Vlan {
     pub provisioned_locations: Vec<ProvisionedLocation>,
 }
 
+/// Provisioned location on `cloud/networking/vlans`.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub struct ProvisionedLocation {
@@ -48,6 +50,7 @@ pub struct ProvisionedLocation {
 #[getone(path = "cloud/networking/locations/{}/vlans", location_id: u32)]
 pub struct LocationVlans(pub Vec<Vlan>);
 
+/// `cloud/networking/nics/{}`.
 #[derive(
     Clone,
     Debug,
@@ -75,11 +78,13 @@ pub struct ServerNic {
     pub attach_order: i64,
 }
 
+/// Body for `POST cloud/networking/nics/{}`.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct AttachServerNic {
     pub customer_vlan_id: i64,
 }
 
+/// Body for `PUT cloud/networking/nics/{}`.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct UpdateServerNic {
     pub mbpkgid: i64,

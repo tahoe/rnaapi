@@ -1,16 +1,30 @@
+/// Account endpoints.
 pub mod account;
+/// BGP endpoints.
 pub mod bgp;
+/// Cloud endpoints.
 pub mod cloud;
+/// DDoS endpoints.
 pub mod ddos;
+/// Dedicated server endpoints.
 pub mod dedicated;
+/// DNS endpoints.
 pub mod dns;
+/// Firewall endpoints.
 pub mod firewall;
+/// Hosting endpoints.
 pub mod hosting;
+/// Network endpoints.
 pub mod networking;
+/// Platform endpoints.
 pub mod platform;
+/// Secret endpoints.
 pub mod secrets;
+/// Service endpoints.
 pub mod services;
+/// Support ticket endpoints.
 pub mod support;
+/// Tag endpoints.
 pub mod tags;
 
 mod flex;

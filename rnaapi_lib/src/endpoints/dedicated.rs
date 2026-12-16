@@ -6,6 +6,7 @@ use serde_json::Value;
 
 use crate::{EndpointGetAll, EndpointGetOne, EndpointWrite};
 
+/// `dedicated/capacity`.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize, EndpointGetAll)]
 #[serde(rename_all = "snake_case")]
 #[getall(path = "dedicated/capacity")]
@@ -19,6 +20,7 @@ pub struct DedicatedCapacity {
     pub pub_description: String,
 }
 
+/// `dedicated/locations`.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize, EndpointGetAll)]
 #[serde(rename_all = "snake_case")]
 #[getall(path = "dedicated/locations")]
@@ -28,11 +30,13 @@ pub struct DedicatedLocation {
     pub location_id: i64,
 }
 
+/// `dedicated/plans/{}`.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize, EndpointGetAll)]
 #[serde(transparent)]
 #[getall(path = "dedicated/plans/{}", location_id: u32)]
 pub struct DedicatedPlan(pub serde_json::Map<String, Value>);
 
+/// `dedicated/disklayouts/{}`.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize, EndpointGetAll)]
 #[serde(rename_all = "snake_case")]
 #[getall(path = "dedicated/disklayouts/{}", os_id: u32)]
@@ -43,6 +47,7 @@ pub struct DedicatedDiskLayout {
     pub min_disks: i64,
 }
 
+/// `dedicated/os`.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize, EndpointGetAll)]
 #[serde(rename_all = "snake_case")]
 #[getall(path = "dedicated/os")]
@@ -73,16 +78,19 @@ pub struct DedicatedOsProfile {
     pub location_id: Option<i64>,
 }
 
+/// `dedicated/os/rescue-system-list`.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize, EndpointGetOne)]
 #[serde(transparent)]
 #[getone(path = "dedicated/os/rescue-system-list")]
 pub struct DedicatedRescueOs(pub Vec<DedicatedOsProfile>);
 
+/// `dedicated/os/device/{}`.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize, EndpointGetOne)]
 #[serde(transparent)]
 #[getone(path = "dedicated/os/device/{}", device_id: u32)]
 pub struct DedicatedDeviceOs(pub Vec<DedicatedOsProfile>);
 
+/// `dedicated/servers`.
 #[derive(
     Clone,
     Debug,
@@ -145,6 +153,7 @@ pub struct MetalServer {
     pub building: Value,
 }
 
+/// Response from `POST dedicated/server/build/{}`, `POST dedicated/server/buy/{}`, `POST dedicated/server/buy_build/{}`, `POST dedicated/server/buy_build`, and `POST dedicated/server/re_build/{}`.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct MetalBuild {
     pub mbpkgid: i64,
@@ -152,6 +161,7 @@ pub struct MetalBuild {
     pub build: i64,
 }
 
+/// Body for `POST dedicated/server/build/{}` and `POST dedicated/server/buy_build/{}`.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct DedicatedBuild {
     pub fqdn: String,
@@ -168,6 +178,7 @@ pub struct DedicatedBuild {
     pub build_script: Option<String>,
 }
 
+/// Body for `POST dedicated/server/buy_build` and `POST dedicated/server/re_build/{}`.
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
 pub struct ProvisionMetal {
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -192,6 +203,7 @@ pub struct ProvisionMetal {
     pub mbpkgid: Option<i64>,
 }
 
+/// Body for `POST dedicated/server/{}/delete`, `POST dedicated/server/{}/reboot`, `POST dedicated/server/{}/shutdown`, `POST dedicated/server/{}/start`, and `POST dedicated/server/{}/status`.
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
 pub struct DedicatedAction {
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -200,6 +212,7 @@ pub struct DedicatedAction {
     pub password: Option<String>,
 }
 
+/// Body for `PUT dedicated/server/ipv4_reverse`.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct DedicatedIpv4Reverse {
     pub mbpkgid: i64,
@@ -207,6 +220,7 @@ pub struct DedicatedIpv4Reverse {
     pub reverse: String,
 }
 
+/// `dedicated/server/build_status/{}`.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize, EndpointGetOne)]
 #[serde(rename_all = "snake_case")]
 #[getone(path = "dedicated/server/build_status/{}", build_id: u32)]

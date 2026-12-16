@@ -5,6 +5,7 @@ use serde::{Deserialize, Serialize};
 
 use crate::{EndpointGetAll, EndpointGetOne};
 
+/// `services`.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize, EndpointGetAll)]
 #[serde(rename_all = "snake_case")]
 #[getall(path = "services")]
@@ -15,6 +16,7 @@ pub struct Service {
     pub description: String,
 }
 
+/// `services/colocation`.
 #[derive(
     Clone,
     Debug,
@@ -42,6 +44,7 @@ pub struct ColocationService {
     pub description: String,
 }
 
+/// `services/iptransit`.
 #[derive(
     Clone,
     Debug,
@@ -67,6 +70,7 @@ pub struct IpTransitService {
     pub description: String,
 }
 
+/// `services/iptransit/ips`.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize, EndpointGetAll)]
 #[serde(rename_all = "snake_case")]
 #[getall(path = "services/iptransit/ips")]
@@ -79,6 +83,7 @@ pub struct IpTransitAddress {
     pub ip: String,
 }
 
+/// `services/iptransit/ports`.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize, EndpointGetAll)]
 #[serde(rename_all = "snake_case")]
 #[getall(path = "services/iptransit/ports")]
@@ -91,6 +96,7 @@ pub struct IpTransitPort {
     pub name: String,
 }
 
+/// `services/transport`.
 #[derive(
     Clone,
     Debug,
@@ -114,6 +120,7 @@ pub struct TransportService {
     pub description: String,
 }
 
+/// `services/transport/ports`.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize, EndpointGetAll)]
 #[serde(rename_all = "snake_case")]
 #[getall(path = "services/transport/ports")]

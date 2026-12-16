@@ -6,6 +6,7 @@ use serde::{Deserialize, Serialize};
 use crate::errors::NaApiError;
 use crate::{EndpointGetAll, EndpointGetOne, EndpointWrite, NaClient};
 
+/// `cloud/billing-packages`.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize, EndpointGetAll)]
 #[serde(rename_all = "snake_case")]
 #[getall(path = "cloud/billing-packages")]
@@ -22,6 +23,7 @@ pub struct BillingPackage {
     pub dedicatedip: String,
 }
 
+/// `cloud/pools`.
 #[derive(
     Clone,
     Debug,
@@ -53,6 +55,7 @@ pub struct CloudPool {
     pub contract_id: Option<i64>,
 }
 
+/// `cloud/capacity?cloud_pool_id={}&location_id={}`.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize, EndpointGetAll)]
 #[serde(rename_all = "snake_case")]
 #[getall(path = "cloud/capacity?cloud_pool_id={}&location_id={}", cloud_pool_id: u32, location_id: u32)]
@@ -68,6 +71,7 @@ pub struct CloudCapacity {
     pub available: i64,
 }
 
+/// `cloud/kernels`.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize, EndpointGetAll)]
 #[serde(rename_all = "snake_case")]
 #[getall(path = "cloud/kernels")]
@@ -77,6 +81,7 @@ pub struct Kernel {
     pub description: Option<String>,
 }
 
+/// `cloud/locations/{}`.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize, EndpointGetOne)]
 #[serde(rename_all = "snake_case")]
 #[getone(path = "cloud/locations/{}", id: u32)]
@@ -92,6 +97,7 @@ pub struct CloudLocation {
     pub longitude: Option<String>,
 }
 
+/// `cloud/boot-profiles`.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize, EndpointGetAll)]
 #[serde(rename_all = "snake_case")]
 #[getall(path = "cloud/boot-profiles")]
@@ -126,6 +132,7 @@ pub struct BootProfile {
     pub kvm: i64,
 }
 
+/// `cloud/server/build_status/{}`.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize, EndpointGetOne)]
 #[serde(rename_all = "snake_case")]
 #[getone(path = "cloud/server/build_status/{}", build_id: u32)]
@@ -136,6 +143,7 @@ pub struct ServerBuildStatus {
     pub response: String,
 }
 
+/// `cloud/contract/usage`.
 #[derive(
     Clone,
     Debug,
@@ -174,6 +182,7 @@ pub struct ContractUsage {
 #[getone(path = "cloud/servers/{}/contract", mbpkgid: u32)]
 pub struct ServerContract(pub ContractUsage);
 
+/// `cloud/server/{}/ipv4`.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize, EndpointGetAll)]
 #[serde(rename_all = "snake_case")]
 #[getall(path = "cloud/server/{}/ipv4", mbpkgid: u32)]
@@ -193,81 +202,97 @@ pub struct ServerAddress {
 #[getone(path = "cloud/server/{}/ipv6", mbpkgid: u32)]
 pub struct ServerIpv6(pub Vec<ServerAddress>);
 
+/// `cloud/serversummary/{}`.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize, EndpointGetOne)]
 #[serde(transparent)]
 #[getone(path = "cloud/serversummary/{}", mbpkgid: u32)]
 pub struct ServerSummary(pub serde_json::Value);
 
+/// `cloud/servers/unprovisioned`.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize, EndpointGetOne)]
 #[serde(transparent)]
 #[getone(path = "cloud/servers/unprovisioned")]
 pub struct UnprovisionedServers(pub serde_json::Value);
 
+/// `cloud/servers/usage/info`.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize, EndpointGetOne)]
 #[serde(transparent)]
 #[getone(path = "cloud/servers/usage/info")]
 pub struct ServerUsageInfo(pub serde_json::Value);
 
+/// `cloud/bw_stats/{}`.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize, EndpointGetOne)]
 #[serde(transparent)]
 #[getone(path = "cloud/bw_stats/{}", mbpkgid: u32)]
 pub struct BandwidthStats(pub serde_json::Value);
 
+/// `cloud/bw_stats_range/{}`.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize, EndpointGetOne)]
 #[serde(transparent)]
 #[getone(path = "cloud/bw_stats_range/{}", mbpkgid: u32)]
 pub struct BandwidthStatsRange(pub serde_json::Value);
 
+/// `cloud/images-provisioning-jobs-count`.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize, EndpointGetOne)]
 #[serde(transparent)]
 #[getone(path = "cloud/images-provisioning-jobs-count")]
 pub struct ImageProvisioningJobs(pub serde_json::Value);
 
+/// `cloud/iplimits/{}`.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize, EndpointGetOne)]
 #[serde(transparent)]
 #[getone(path = "cloud/iplimits/{}", mbpkgid: u32)]
 pub struct IpLimits(pub serde_json::Value);
 
+/// `cloud/extras/{}`.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize, EndpointGetOne)]
 #[serde(transparent)]
 #[getone(path = "cloud/extras/{}", mbpkgid: u32)]
 pub struct CloudExtras(pub serde_json::Value);
 
+/// `cloud/scaling/{}`.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize, EndpointGetOne)]
 #[serde(transparent)]
 #[getone(path = "cloud/scaling/{}", mbpkgid: u32)]
 pub struct ScalingOptions(pub serde_json::Value);
 
+/// `cloud/server/deploy/info`.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize, EndpointGetOne)]
 #[serde(transparent)]
 #[getone(path = "cloud/server/deploy/info")]
 pub struct ServerDeployInfo(pub serde_json::Value);
 
+/// `cloud/server/vnc-status/{}`.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize, EndpointGetOne)]
 #[serde(transparent)]
 #[getone(path = "cloud/server/vnc-status/{}", mbpkgid: u32)]
 pub struct ServerVncStatus(pub serde_json::Value);
 
+/// `cloud/server/{}/networkips`.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize, EndpointGetOne)]
 #[serde(transparent)]
 #[getone(path = "cloud/server/{}/networkips", mbpkgid: u32)]
 pub struct ServerNetworkIps(pub serde_json::Value);
 
+/// `cloud/server/{}/sessions`.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize, EndpointGetOne)]
 #[serde(transparent)]
 #[getone(path = "cloud/server/{}/sessions", mbpkgid: u32)]
 pub struct ServerBgpSessions(pub serde_json::Value);
 
+/// `cloud/disks/{}`.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize, EndpointGetOne)]
 #[serde(transparent)]
 #[getone(path = "cloud/disks/{}", mbpkgid: u32)]
 pub struct ServerDisks(pub serde_json::Value);
 
+/// `cloud/storage-locations`.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize, EndpointGetOne)]
 #[serde(transparent)]
 #[getone(path = "cloud/storage-locations")]
 pub struct StorageLocations(pub serde_json::Value);
 
+/// Body for `POST cloud/contract/usage`.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct CreateUsageContract {
     pub mb_id: i64,
@@ -277,6 +302,7 @@ pub struct CreateUsageContract {
 pub struct CloudInit;
 
 impl CloudInit {
+    /// `POST cloud/parse-cloud-init`.
     pub async fn parse(
         client: &NaClient, filename: &str, file: &[u8],
     ) -> Result<serde_json::Value, NaApiError> {

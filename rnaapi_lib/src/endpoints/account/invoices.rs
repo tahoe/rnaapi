@@ -76,6 +76,7 @@ pub struct Invoice {
     pub result: Option<String>,
 }
 
+/// Line item on `account/invoices/{}`.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "UPPERCASE")]
 pub struct InvoiceItem {

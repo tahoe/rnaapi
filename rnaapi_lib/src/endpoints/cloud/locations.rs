@@ -5,6 +5,7 @@ use serde::{Deserialize, Serialize};
 
 use crate::{EndpointGetAll, EndpointGetOne};
 
+/// `cloud/locations`.
 #[derive(
     Clone,
     Debug,
@@ -31,6 +32,7 @@ pub struct Location {
     pub status: Vec<LocationStatus>,
 }
 
+/// Status on `cloud/locations/{}`.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub struct LocationStatus {

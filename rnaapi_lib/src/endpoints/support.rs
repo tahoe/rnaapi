@@ -5,6 +5,7 @@ use serde::{Deserialize, Serialize};
 
 use crate::{EndpointGetAll, EndpointGetOne, EndpointWrite};
 
+/// `support/tickets`.
 #[derive(
     Clone,
     Debug,
@@ -38,21 +39,25 @@ pub struct Ticket {
     pub updated_at: String,
 }
 
+/// `support/legacy-tickets`.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize, EndpointGetOne)]
 #[serde(transparent)]
 #[getone(path = "support/legacy-tickets")]
 pub struct LegacyTickets(pub Vec<Ticket>);
 
+/// `support/tickets-old`.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize, EndpointGetOne)]
 #[serde(transparent)]
 #[getone(path = "support/tickets-old")]
 pub struct OldTickets(pub Vec<Ticket>);
 
+/// `support/tickets-old/{}`.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize, EndpointGetOne)]
 #[serde(transparent)]
 #[getone(path = "support/tickets-old/{}", id: String)]
 pub struct OldTicket(pub Ticket);
 
+/// `support/tickets/{}/replies`.
 #[derive(
     Clone,
     Debug,
@@ -75,6 +80,7 @@ pub struct TicketReply {
     pub created_at: String,
 }
 
+/// `support/tickets/departments`.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize, EndpointGetAll)]
 #[serde(rename_all = "snake_case")]
 #[getall(path = "support/tickets/departments")]
@@ -85,6 +91,7 @@ pub struct TicketDepartment {
     pub name: String,
 }
 
+/// `support/tickets/{}/attachment/{}/{}/{}`.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize, EndpointGetOne)]
 #[serde(rename_all = "snake_case")]
 #[getone(
@@ -105,6 +112,7 @@ pub struct TicketAttachment {
     pub data: String,
 }
 
+/// Body for `POST support/tickets`.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct CreateTicket {
     pub subject: String,
@@ -116,6 +124,7 @@ pub struct CreateTicket {
     pub files: Option<Vec<String>>,
 }
 
+/// Body for `POST support/tickets/{}/reply` and `POST support/tickets/reply/{}`.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct TicketReplyBody {
     pub message: String,

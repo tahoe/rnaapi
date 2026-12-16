@@ -7,6 +7,7 @@ use crate::{EndpointGetAll, EndpointGetOne, EndpointWrite};
 
 use super::super::flex;
 
+/// `account/user-access-control-subnet-list`.
 #[derive(
     Clone,
     Debug,
@@ -29,6 +30,7 @@ pub struct AccessControlSubnet {
     pub subnet: String,
 }
 
+/// `account/agreements`.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize, EndpointGetAll)]
 #[getall(path = "account/agreements")]
 pub struct AccountAgreement {
@@ -39,12 +41,14 @@ pub struct AccountAgreement {
     pub version: String,
 }
 
+/// Body for `POST account/user-access-control-subnet`.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct AccessControlSubnetBody {
     pub label: String,
     pub subnet: String,
 }
 
+/// Body for `PATCH account/user-access-control-subnet/{}`.
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
 pub struct AccessControlSubnetUpdate {
     #[serde(skip_serializing_if = "Option::is_none")]

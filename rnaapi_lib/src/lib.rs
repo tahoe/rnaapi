@@ -32,13 +32,17 @@ use serde_json::{Map, Value};
 use std::sync::Arc;
 use std::time::Duration;
 
+/// Client settings.
 pub mod config;
+/// NetActuate API endpoints.
 pub mod endpoints;
+/// Errors returned by `NaClient`.
 pub mod errors;
 pub use rnaapi_derive::{EndpointGetAll, EndpointGetOne, EndpointWrite};
 
 const HTTP_TIMEOUT: Duration = Duration::from_secs(30);
 
+/// Async client for the NetActuate API.
 pub struct NaClient {
     pub address: String,
     pub api_key: String,

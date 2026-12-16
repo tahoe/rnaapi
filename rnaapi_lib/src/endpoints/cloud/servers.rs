@@ -5,6 +5,7 @@ use serde::{Deserialize, Serialize};
 
 use crate::{EndpointGetAll, EndpointGetOne, EndpointWrite};
 
+/// `cloud/servers`.
 //
 // Server struct
 //
@@ -63,6 +64,7 @@ pub struct Server {
     pub nic2_mac: Option<String>,
 }
 
+/// `cloud/server/{}/jobs`.
 // Job struct
 // URL: https://vapi2.netactuate.com/api/cloud/server/{mbpkgid}/jobs/{jobid}
 // URL: https://vapi2.netactuate.com/api/cloud/server/{mbpkgid}/jobs
@@ -88,6 +90,7 @@ pub struct SrvJob {
     pub status: u32,
 }
 
+/// `cloud/status/{}`.
 //
 // Status struct
 // URL: https://vapi2.netactuate.com/api/cloud/status/{mbpkgid}
@@ -99,6 +102,7 @@ pub struct SrvStatus {
     pub status: String,
 }
 
+/// `cloud/ipv4?mbpkgid={}`.
 //
 // IPv4IP struct
 // URL: https://vapi2.netactuate.com/api/cloud/ipv4?mbpkgid=<mbpkgid>&key=<api_key>
@@ -125,6 +129,7 @@ pub struct IPv4 {
     pub broadcast: String,
 }
 
+/// `cloud/ipv6?mbpkgid={}`.
 //
 // IPv6IP struct
 // URL: https://vapi2.netactuate.com/api/cloud/ipv6?mbpkgid=<mbpkgid>&key=<api_key>
@@ -151,6 +156,7 @@ pub struct IPv6 {
     pub broadcast: String,
 }
 
+/// `cloud/servermonthlybw/{}`.
 //
 // Monthly bandwidth for one server.
 // URL: https://vapi2.netactuate.com/api/cloud/servermonthlybw/{mbpkgid}
@@ -170,6 +176,7 @@ pub struct MonthlyBw {
 #[getone(path = "cloud/servers/current")]
 pub struct CurrentServer(pub Server);
 
+/// Response from `POST cloud/server/buy_build` and `POST cloud/server/build/{}`.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub struct ServerBuild {
@@ -178,6 +185,7 @@ pub struct ServerBuild {
     pub build: i64,
 }
 
+/// Body for `POST cloud/server/buy_build` and `POST cloud/server/build/{}`.
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
 pub struct ServerBuildRequest {
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -220,17 +228,20 @@ pub struct ServerBuildRequest {
 #[derive(Clone, Copy, Debug, Default, PartialEq, Serialize, Deserialize)]
 pub struct DeleteServer {}
 
+/// Response from `POST cloud/server/delete/{}`.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct DeletedServer {
     pub id: i64,
 }
 
+/// Body for `POST cloud/server/{}/start`, `POST cloud/server/{}/shutdown`, and `POST cloud/server/{}/reboot`.
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
 pub struct ServerPower {
     #[serde(skip_serializing_if = "Option::is_none")]
     pub force: Option<bool>,
 }
 
+/// Body for `POST cloud/server/{}/rescue_start`.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct RescueStart {
     pub rescue_pass: String,
@@ -238,6 +249,7 @@ pub struct RescueStart {
     pub password: Option<String>,
 }
 
+/// Body for `POST cloud/server/{}/password`.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct ResetRootPassword {
     pub rootpass: String,
@@ -245,6 +257,7 @@ pub struct ResetRootPassword {
     pub password: Option<String>,
 }
 
+/// Body for `POST cloud/scale/{}`.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct ScaleServer {
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -254,6 +267,7 @@ pub struct ScaleServer {
     pub allow_reboot: bool,
 }
 
+/// Body for `PUT cloud/options/{}`.
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
 pub struct ServerOptions {
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -270,6 +284,7 @@ pub struct ServerOptions {
     pub kernel_id: Option<i64>,
 }
 
+/// Body for `POST cloud/{}/firewall-sets`.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct BindFirewallSet {
     pub firewall_set_id: i64,
@@ -277,6 +292,7 @@ pub struct BindFirewallSet {
     pub set_priority: i64,
 }
 
+/// Body for `POST cloud/servers/attempt-ssh`.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct AttemptSsh {
     pub mbpkgid: i64,
@@ -284,6 +300,7 @@ pub struct AttemptSsh {
     pub password: String,
 }
 
+/// Body for `PUT cloud/ipv4/{}` and `PUT cloud/ipv6/{}`.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct ReverseDns {
     pub reverse: String,

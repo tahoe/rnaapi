@@ -5,6 +5,7 @@ use serde::{Deserialize, Serialize};
 
 use crate::{EndpointGetAll, EndpointGetOne, EndpointWrite};
 
+/// `cloud/packages`.
 #[derive(
     Clone,
     Debug,
@@ -40,6 +41,7 @@ pub struct Package {
     pub is_building: u32,
 }
 
+/// Body for `POST cloud/package/cancel`.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct CancelPackage {
     pub mbpkgid: i64,

@@ -29,6 +29,7 @@ pub struct SSHKeys {
     pub name: String,
 }
 
+/// Body for `POST account/ssh_key` and `PATCH account/ssh_key/{}`.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct SshKeyBody {
     pub name: String,

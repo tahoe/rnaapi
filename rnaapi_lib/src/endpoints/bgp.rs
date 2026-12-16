@@ -8,6 +8,7 @@ use crate::{EndpointGetAll, EndpointGetOne, EndpointWrite};
 
 use super::flex;
 
+/// `bgp/bgpsessions`.
 #[derive(
     Clone,
     Debug,
@@ -58,6 +59,7 @@ pub struct BgpSession {
     pub customer_asn: String,
 }
 
+/// Prefix row on `bgp/bgpsessions`.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub struct BgpSessionPrefix {
@@ -75,6 +77,7 @@ pub struct BgpSessionPrefix {
     pub prefix_id: i64,
 }
 
+/// `bgp/bgpgroups`.
 #[derive(
     Clone,
     Debug,
@@ -101,6 +104,7 @@ pub struct BgpGroup {
     pub group_type: String,
 }
 
+/// `bgp/bgpprefixes`.
 #[derive(
     Clone,
     Debug,
@@ -125,6 +129,7 @@ pub struct BgpPrefix {
     pub agreement_id: i64,
 }
 
+/// `bgp/bgpasns`.
 #[derive(
     Clone,
     Debug,
@@ -144,16 +149,19 @@ pub struct BgpAsn {
     pub group_type: String,
 }
 
+/// `bgp/bgpsummary`.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize, EndpointGetOne)]
 #[serde(transparent)]
 #[getone(path = "bgp/bgpsummary")]
 pub struct BgpSummary(pub std::collections::HashMap<String, Value>);
 
+/// `bgp/dashboard`.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize, EndpointGetOne)]
 #[serde(transparent)]
 #[getone(path = "bgp/dashboard")]
 pub struct BgpDashboard(pub std::collections::HashMap<String, Value>);
 
+/// Body for `POST bgp/bgpcreatesessions`.
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
 pub struct CreateBgpSessions {
     pub mbpkgid: i64,
@@ -164,6 +172,7 @@ pub struct CreateBgpSessions {
     pub redundant: Option<i64>,
 }
 
+/// Body for `POST bgp/bgpgroup`.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct CreateBgpGroup {
     pub name: String,
@@ -172,6 +181,7 @@ pub struct CreateBgpGroup {
     pub group_type: Option<String>,
 }
 
+/// Body for `POST bgp/bgpbuyprefixes`.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct BuyBgpPrefixes {
     pub name: String,
@@ -184,6 +194,7 @@ pub struct BuyBgpPrefixes {
     pub agreement_id: i64,
 }
 
+/// Body for `POST bgp/bgp-groups/{}/firewall-sets`.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct BindBgpFirewall {
     pub id: i64,
@@ -192,6 +203,7 @@ pub struct BindBgpFirewall {
     pub set_priority: i64,
 }
 
+/// Response from `POST bgp/bgp-groups/{}/firewall-sets`.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct BgpFirewallBinding {
     pub id: i64,

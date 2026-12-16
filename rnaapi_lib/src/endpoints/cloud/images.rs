@@ -5,6 +5,7 @@ use serde::{Deserialize, Serialize};
 
 use crate::{EndpointGetAll, EndpointGetOne, EndpointWrite};
 
+/// `cloud/images`.
 #[derive(
     Clone,
     Debug,
@@ -56,6 +57,7 @@ pub struct BaseImages(pub Vec<Image>);
 #[getone(path = "cloud/images/private")]
 pub struct PrivateImages(pub Vec<Image>);
 
+/// `cloud/images/queue_status/{}`.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize, EndpointGetOne)]
 #[serde(rename_all = "snake_case")]
 #[getone(path = "cloud/images/queue_status/{}", queue_id: u32)]
@@ -72,6 +74,7 @@ pub struct ImageQueueStatus {
     pub os: String,
 }
 
+/// Body for `POST cloud/images/create`.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct CreateImage {
     pub mbpkgid: i64,
@@ -82,17 +85,20 @@ pub struct CreateImage {
     pub keep_ssh_userdirs: Option<bool>,
 }
 
+/// Body for `PATCH cloud/images/{}/edit`.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct EditImage {
     pub os: String,
     pub description: String,
 }
 
+/// Body for `POST cloud/images/{}/replace_image`.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct ReplaceImage {
     pub replace_id: i64,
 }
 
+/// Response from `POST cloud/images/create` and `DELETE cloud/images/{}/delete`.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct ImageJob {
     pub queue_id: i64,

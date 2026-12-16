@@ -7,6 +7,7 @@ use std::collections::HashMap;
 
 use crate::{EndpointGetAll, EndpointGetOne};
 
+/// Service row in `platform/status`.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub struct PlatformStatusService {
@@ -15,6 +16,7 @@ pub struct PlatformStatusService {
     pub locations: HashMap<String, PlatformStatusLocation>,
 }
 
+/// Location row in `platform/status`.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub struct PlatformStatusLocation {
@@ -29,6 +31,7 @@ pub struct PlatformStatusLocation {
 #[getone(path = "platform/status")]
 pub struct PlatformStatus(pub HashMap<String, PlatformStatusService>);
 
+/// `platform/change-log`.
 #[derive(
     Clone,
     Debug,
@@ -52,6 +55,7 @@ pub struct PlatformChangeLogEntry {
     pub status: String,
 }
 
+/// `platform/datacenters/{}`.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize, EndpointGetAll)]
 #[getall(path = "platform/datacenters/{}", location: String)]
 pub struct Datacenter {
@@ -60,6 +64,7 @@ pub struct Datacenter {
     pub iata: String,
 }
 
+/// `platform/datacenters-by-iata/{}`.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize, EndpointGetOne)]
 #[getone(path = "platform/datacenters-by-iata/{}", iata: String)]
 pub struct DatacenterByIata {
@@ -68,16 +73,19 @@ pub struct DatacenterByIata {
     pub iata: String,
 }
 
+/// `platform/looking-glass/init`.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize, EndpointGetOne)]
 #[serde(transparent)]
 #[getone(path = "platform/looking-glass/init")]
 pub struct LookingGlassInit(pub Value);
 
+/// `graphs/graph?port={}&time={}`.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize, EndpointGetOne)]
 #[serde(transparent)]
 #[getone(path = "graphs/graph?port={}&time={}", port: u32, time: String)]
 pub struct Graph(pub Value);
 
+/// `location`.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize, EndpointGetOne)]
 #[serde(rename_all = "snake_case")]
 #[getone(path = "location")]
@@ -88,11 +96,13 @@ pub struct LocationByIp {
     pub location: String,
 }
 
+/// `platform/maintenance-info/{}`.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize, EndpointGetOne)]
 #[serde(transparent)]
 #[getone(path = "platform/maintenance-info/{}", id: u32)]
 pub struct MaintenanceInfo(pub Value);
 
+/// Event on `platform/incidents/{}`.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub struct PlatformEvent {
@@ -108,6 +118,7 @@ pub struct PlatformEvent {
     pub containers: Vec<String>,
 }
 
+/// `platform/incidents/{}`.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize, EndpointGetOne)]
 #[serde(rename_all = "snake_case")]
 #[getone(path = "platform/incidents/{}", location: String)]
@@ -120,16 +131,19 @@ pub struct PlatformEvents {
     pub historic: Vec<PlatformEvent>,
 }
 
+/// `platform/incidents/history/{}`.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize, EndpointGetOne)]
 #[serde(transparent)]
 #[getone(path = "platform/incidents/history/{}", location: String)]
 pub struct PlatformIncidentHistory(pub PlatformEvents);
 
+/// `platform/maintenance/{}`.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize, EndpointGetOne)]
 #[serde(transparent)]
 #[getone(path = "platform/maintenance/{}", location: String)]
 pub struct PlatformMaintenance(pub PlatformEvents);
 
+/// `platform/maintenance/history/{}`.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize, EndpointGetOne)]
 #[serde(transparent)]
 #[getone(path = "platform/maintenance/history/{}", location: String)]

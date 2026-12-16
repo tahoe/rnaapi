@@ -5,6 +5,7 @@ use serde::{Deserialize, Serialize};
 
 use crate::{EndpointGetAll, EndpointWrite};
 
+/// `tags/{}/resources`.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize, EndpointGetAll)]
 #[serde(rename_all = "snake_case")]
 #[getall(path = "tags/{}/resources", tag_id: u32)]
@@ -16,6 +17,7 @@ pub struct TagResource {
     pub created_at: String,
 }
 
+/// `tags`.
 #[derive(
     Clone,
     Debug,
@@ -49,11 +51,13 @@ pub struct Tag {
     pub resources: Vec<TagResource>,
 }
 
+/// `tags/resource/{}/id/{}`.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize, EndpointGetAll)]
 #[serde(transparent)]
 #[getall(path = "tags/resource/{}/id/{}", resource_name: String, resource_id: u32)]
 pub struct ResourceTag(pub Tag);
 
+/// `tags/{}/logs`.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize, EndpointGetAll)]
 #[serde(rename_all = "snake_case")]
 #[getall(path = "tags/{}/logs", tag_id: u32)]
@@ -70,6 +74,7 @@ pub struct TagLog {
     pub created_at: String,
 }
 
+/// Body for `POST tags`.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct CreateTag {
     pub name: String,
@@ -81,6 +86,7 @@ pub struct CreateTag {
     pub color: Option<String>,
 }
 
+/// Body for `PUT tags/{}`.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct UpdateTag {
     pub name: String,
@@ -96,6 +102,7 @@ pub struct UpdateTag {
     pub show_dashboard: i64,
 }
 
+/// Body for `POST tags/{}/assign-resource` and `POST tags/{}/remove-resource`.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct TagResourceRef {
     pub resource_name: String,

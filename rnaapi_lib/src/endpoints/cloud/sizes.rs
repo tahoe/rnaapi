@@ -5,6 +5,7 @@ use serde::{Deserialize, Serialize};
 
 use crate::{EndpointGetAll, EndpointGetOne};
 
+/// `cloud/sizes/{}`.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize, EndpointGetAll)]
 #[serde(rename_all = "snake_case")]
 #[getall(path = "cloud/sizes/{}", id: u32)]
@@ -40,6 +41,7 @@ pub struct Plan {
 #[getone(path = "cloud/sizes/{}", location: String)]
 pub struct DeploySizes(pub Vec<Sizes>);
 
+/// `cloud/sizes/plan-id/{}`.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize, EndpointGetOne)]
 #[serde(transparent)]
 #[getone(path = "cloud/sizes/plan-id/{}", plan: String)]

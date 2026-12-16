@@ -5,17 +5,17 @@ use serde::{Deserialize, Serialize};
 
 use crate::{EndpointGetAll, EndpointGetOne, EndpointWrite};
 
-//
-// Zone ttl key type since it changes between
-// a single zone get and a get all zones
-//
+/// Zone ttl key type since it changes between a single zone get and a get all zones.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(untagged)]
 pub enum TtlType {
+    /// TTL sent as a string.
     StringKey(String),
+    /// TTL sent as an integer.
     IntegerKey(u32),
 }
 
+/// `dns/zones?type=NATIVE`.
 //
 // Just Zone struct (from ID)
 //
@@ -46,9 +46,7 @@ pub struct Zone {
     pub ns: Option<Vec<Record>>,
 }
 
-//
-// Define an SOA (part of Zone, no separate request for this)
-//
+/// Define an SOA (part of Zone, no separate request for this).
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub struct SOA {
@@ -61,6 +59,7 @@ pub struct SOA {
     pub default_ttl: String,
 }
 
+/// `dns/records/{}`.
 //
 // Define an Record
 //
@@ -92,6 +91,7 @@ pub struct Record {
     pub domain_id: Option<u32>,
 }
 
+/// Body for `POST dns/zone`.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct ZoneBody {
     pub name: String,
@@ -101,6 +101,7 @@ pub struct ZoneBody {
     pub ip: Option<String>,
 }
 
+/// Body for `POST dns/record`.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct RecordBody {
     pub domain_id: i64,
@@ -115,6 +116,7 @@ pub struct RecordBody {
     pub prio: Option<i64>,
 }
 
+/// Body for `PUT dns/record`.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct RecordUpdate {
     pub id: i64,
