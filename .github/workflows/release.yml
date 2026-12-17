@@ -170,7 +170,8 @@ jobs:
           mkdir -p /tmp/apk-target
           chown builder:builder /tmp/apk-target
           su builder -c 'cd /src && CARGO_TARGET_DIR=/tmp/apk-target cargo build --locked --release -p rnacli -p rnatui -p rnadesk'
-          mkdir -p /home/builder/pkg
+          mkdir -p /home/builder/pkg /home/builder/packages
+          chown builder:builder /home/builder/packages
           cp /tmp/apk-target/release/rnacli /tmp/apk-target/release/rnatui /tmp/apk-target/release/rnadesk /home/builder/pkg/
           cat > /home/builder/pkg/APKBUILD <<APK
           # Maintainer: Dennis Durling <djdtahoe@gmail.com>
@@ -191,7 +192,7 @@ jobs:
           }
           APK
           chown -R builder:builder /home/builder/pkg
-          su builder -c 'cd /home/builder/pkg && PACKAGER="Dennis Durling <djdtahoe@gmail.com>" abuild checksum && PACKAGER="Dennis Durling <djdtahoe@gmail.com>" abuild -r'
+          su builder -c 'cd /home/builder/pkg && PACKAGER="Dennis Durling <djdtahoe@gmail.com>" REPODEST=/home/builder/packages abuild checksum && PACKAGER="Dennis Durling <djdtahoe@gmail.com>" REPODEST=/home/builder/packages abuild -r'
           found=$(find /home/builder/packages -type f -name "rnaapi-${PKG_VERSION}-r1.apk")
           cp "${found}" "/out/rnaapi-${PKG_VERSION}-r1-${APK_ARCH}.apk"
           EOF
