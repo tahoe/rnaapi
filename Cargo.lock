@@ -3059,7 +3059,7 @@ dependencies = [
 
 [[package]]
 name = "rnaapi"
-version = "2.3.0"
+version = "2.3.1"
 dependencies = [
  "anyhow",
  "dotenvy",
@@ -3076,7 +3076,7 @@ dependencies = [
 
 [[package]]
 name = "rnaapi_derive"
-version = "2.3.0"
+version = "2.3.1"
 dependencies = [
  "proc-macro2",
  "quote",
@@ -3085,7 +3085,7 @@ dependencies = [
 
 [[package]]
 name = "rnacli"
-version = "2.3.0"
+version = "2.3.1"
 dependencies = [
  "anyhow",
  "chrono",
@@ -3098,7 +3098,7 @@ dependencies = [
 
 [[package]]
 name = "rnadesk"
-version = "2.3.0"
+version = "2.3.1"
 dependencies = [
  "anyhow",
  "iced",
@@ -3108,7 +3108,7 @@ dependencies = [
 
 [[package]]
 name = "rnatui"
-version = "2.3.0"
+version = "2.3.1"
 dependencies = [
  "anyhow",
  "arboard",

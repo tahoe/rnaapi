@@ -8,7 +8,7 @@ members = [
     "rnadesk",
 ]
 [workspace.package]
-version = "2.3.0"
+version = "2.3.1"
 license = "GPL-3.0-only"
 edition = "2024"
 description = "NetActuate API client library and cli program"
