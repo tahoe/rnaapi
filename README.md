@@ -38,12 +38,14 @@ Terminal UI for the same API. Tabs are Servers, SSH keys, Locations, DNS, and Ac
 
 ![Servers tab](pics/servers.png)
 
-## Install
+## rnadesk
 
 Desktop UI for the same API. Same basic functionality as rnatui but for mac/linux desktop
 
 ![Servers tab](pics/rnadesk.png)
 
+
+## Install
 
 From the workspace root:
 
