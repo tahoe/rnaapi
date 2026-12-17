@@ -34,7 +34,8 @@
 
 use std::collections::HashMap;
 use std::future::Future;
-use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::{Arc, Condvar, Mutex};
 
 use iced::advanced::widget::operation::{Focusable, Operation, Outcome};
 use iced::advanced::widget::tree::{self, Tree};
@@ -59,6 +60,7 @@ use rnaapi::endpoints::{
 };
 
 mod credential;
+mod startup;
 
 fn main() -> iced::Result {
     iced::daemon(App::title, App::update, App::view)
@@ -276,6 +278,9 @@ enum Message {
     WindowClosed(window::Id),
     PaneResized(pane_grid::ResizeEvent),
     WindowSized(window::Id, iced::Size),
+    /// The window was mapped. The main window ends GNOME's startup sequence.
+    WindowMapped(window::Id),
+    StartupSignaled,
     Configure,
     ConfigureDraft(DraftKey),
     ConfigureStore(credential::Store),
@@ -341,6 +346,7 @@ impl App {
         Subscription::batch([
             Subscription::run(scheme_stream),
             event::listen_with(window_sized_event),
+            event::listen_with(window_mapped_event),
             event::listen_with(escape_event),
             event::listen_with(tab_event),
             window::close_events().map(Message::WindowClosed),
@@ -797,6 +803,15 @@ impl App {
                 Task::none()
             }
             Message::CloseRequested(id) => {
+                // The main window's X is delivered here because that window
+                // sets `exit_on_close_request` to false. Exit the daemon so
+                // `main` returns. A popup's X still closes only that window:
+                // popups keep `exit_on_close_request`, so iced closes them
+                // and `WindowClosed` restores the main view. Configure's X
+                // dismisses that window when the key is already saved.
+                if id == self.main {
+                    return iced::exit();
+                }
                 if self
                     .configure
                     .as_ref()
@@ -804,7 +819,7 @@ impl App {
                 {
                     return self.dismiss_configure();
                 }
-                Task::none()
+                self.dismiss_popup(id)
             }
             Message::Configure => self.open_configure(),
             Message::ConfigureDraft(draft) => {
@@ -813,10 +828,7 @@ impl App {
                 };
                 configure.draft = draft.0;
                 configure.error.clear();
-                window::resize(
-                    configure.id,
-                    configure_size(&configure.draft, configure.height),
-                )
+                Task::none()
             }
             Message::ConfigureStore(store) => {
                 if let Some(configure) = &mut self.configure {
@@ -834,13 +846,16 @@ impl App {
                 if id == self.main && size.width > 1.0 {
                     self.window_width = size.width;
                 }
-                if let Some(configure) = self.configure.as_mut() {
-                    if configure.id == id && size.height > 1.0 {
-                        configure.height = size.height;
-                    }
-                }
                 Task::none()
             }
+            Message::WindowMapped(id) => {
+                if id != self.main {
+                    return Task::none();
+                }
+                window::run_with_handle(id, startup::complete)
+                    .map(|_| Message::StartupSignaled)
+            }
+            Message::StartupSignaled => Task::none(),
         }
     }
 
@@ -2586,42 +2601,119 @@ fn appearance(_state: &App, theme: &Theme) -> iced::application::Appearance {
 fn scheme_stream() -> impl Stream<Item = Message> {
     iced::stream::channel(16, |mut output| async move {
         let (tx, rx) = std::sync::mpsc::channel();
-        std::thread::spawn(move || watch_theme(tx));
-        let mut rx = Some(rx);
-        while let Some(receiver) = rx.take() {
-            let joined =
-                tokio::task::spawn_blocking(move || match receiver.recv() {
-                    Ok(theme) => Some((theme, receiver)),
-                    Err(_) => None,
-                })
-                .await;
-            let Ok(Some((theme, receiver))) = joined else {
-                break;
-            };
-            rx = Some(receiver);
-            if output.send(Message::Scheme(theme)).await.is_err() {
-                break;
+        // A parked `spawn_blocking` recv never finishes, and dropping the
+        // tokio runtime waits for that blocking thread. The desktop process
+        // then stays up after the window is gone. Poll instead, and join the
+        // watcher when this subscription is dropped.
+        let _watch = ThemeWatch::spawn(tx);
+        loop {
+            match rx.try_recv() {
+                Ok(theme) => {
+                    if output.send(Message::Scheme(theme)).await.is_err() {
+                        break;
+                    }
+                }
+                Err(std::sync::mpsc::TryRecvError::Empty) => {
+                    tokio::time::sleep(std::time::Duration::from_millis(50))
+                        .await;
+                }
+                Err(std::sync::mpsc::TryRecvError::Disconnected) => break,
             }
         }
     })
 }
 
-fn watch_theme(tx: std::sync::mpsc::Sender<Theme>) {
-    if tx.send(system_theme()).is_err() {
+/// Stops the theme thread. `stop` wakes a wait so shutdown does not sit
+/// through the poll interval, and `Drop` joins the thread.
+struct ThemeWatch {
+    stop: Arc<ThemeStop>,
+    handle: Option<std::thread::JoinHandle<()>>,
+}
+
+struct ThemeStop {
+    flag: AtomicBool,
+    lock: Mutex<()>,
+    wake: Condvar,
+}
+
+impl ThemeStop {
+    fn new() -> Self {
+        Self {
+            flag: AtomicBool::new(false),
+            lock: Mutex::new(()),
+            wake: Condvar::new(),
+        }
+    }
+
+    fn stopped(&self) -> bool {
+        self.flag.load(Ordering::SeqCst)
+    }
+
+    fn stop(&self) {
+        let _guard = self.lock.lock().unwrap_or_else(|err| err.into_inner());
+        self.flag.store(true, Ordering::SeqCst);
+        self.wake.notify_all();
+    }
+
+    fn wait_ms(&self, millis: u64) {
+        let guard = self.lock.lock().unwrap_or_else(|err| err.into_inner());
+        if self.stopped() {
+            return;
+        }
+        let _ = self
+            .wake
+            .wait_timeout(guard, std::time::Duration::from_millis(millis));
+    }
+}
+
+impl ThemeWatch {
+    fn spawn(tx: std::sync::mpsc::Sender<Theme>) -> Self {
+        let stop = Arc::new(ThemeStop::new());
+        let flag = Arc::clone(&stop);
+        let handle = std::thread::Builder::new()
+            .name("rnadesk-theme".to_string())
+            .spawn(move || watch_theme(tx, flag))
+            .ok();
+        Self { stop, handle }
+    }
+}
+
+impl Drop for ThemeWatch {
+    fn drop(&mut self) {
+        self.stop.stop();
+        if let Some(handle) = self.handle.take() {
+            let _ = handle.join();
+        }
+    }
+}
+
+fn watch_theme(tx: std::sync::mpsc::Sender<Theme>, stop: Arc<ThemeStop>) {
+    if tx.send(system_theme()).is_err() || stop.stopped() {
         return;
     }
     match dark_light::subscribe() {
         Ok(watcher) => {
-            for _mode in watcher.iter() {
-                if tx.send(system_theme()).is_err() {
-                    break;
+            while !stop.stopped() {
+                match watcher.try_recv() {
+                    Ok(_) => {
+                        if tx.send(system_theme()).is_err() {
+                            return;
+                        }
+                    }
+                    Err(std::sync::mpsc::TryRecvError::Empty) => {
+                        stop.wait_ms(100)
+                    }
+                    Err(std::sync::mpsc::TryRecvError::Disconnected) => return,
                 }
             }
         }
         Err(_) => {
             let mut last = system_theme();
-            loop {
-                std::thread::sleep(std::time::Duration::from_secs(2));
+            while !stop.stopped() {
+                stop.wait_ms(2_000);
+                if stop.stopped() {
+                    break;
+                }
                 let next = system_theme();
                 if next != last {
                     last = next.clone();
@@ -3243,55 +3335,87 @@ fn window_sized_event(
     }
 }
 
+fn window_mapped_event(
+    event: event::Event, _status: event::Status, window: window::Id,
+) -> Option<Message> {
+    match event {
+        // iced shows the window, then emits Opened. That is the map.
+        event::Event::Window(window::Event::Opened { .. }) => {
+            Some(Message::WindowMapped(window))
+        }
+        _ => None,
+    }
+}
+
+/// `iced_winit` on Linux calls winit `with_name(application_id, application_id)`.
+/// The general name is the X11 `WM_CLASS` class and the Wayland app id.
+/// `StartupWMClass` in the desktop file is [`startup::DESKTOP_APP_ID`].
+fn apply_desktop_id(settings: window::Settings) -> window::Settings {
+    #[cfg(target_os = "linux")]
+    {
+        let mut settings = settings;
+        settings.platform_specific.application_id =
+            startup::DESKTOP_APP_ID.to_string();
+        settings
+    }
+    #[cfg(not(target_os = "linux"))]
+    {
+        settings
+    }
+}
+
 fn main_window() -> window::Settings {
-    window::Settings {
+    apply_desktop_id(window::Settings {
         size: iced::Size::new(1120.0, 720.0),
         position: window::Position::Centered,
         min_size: Some(iced::Size::new(720.0, 480.0)),
-        exit_on_close_request: true,
+        // False so the X button reaches `CloseRequested`. That handler
+        // returns `iced::exit()` for this window. A true value would close
+        // the window inside iced and leave the daemon running.
+        exit_on_close_request: false,
         ..window::Settings::default()
-    }
+    })
 }
 
 /// API key, then the three save destinations, in the order they are drawn.
 const CONFIGURE_FIELDS: usize = 4;
 
+/// Old floor. A short key used to stay this wide. The fixed window is wider.
 const CONFIGURE_MIN_WIDTH: f32 = 720.0;
-const CONFIGURE_HEIGHT: f32 = 520.0;
-const CONFIGURE_MIN_HEIGHT: f32 = 400.0;
 
-/// Width for the Configure window.
+/// Glyphs of a long API key the field is built to show at 16px, the input size.
+const CONFIGURE_KEY_GLYPHS: f32 = 80.0;
+const CONFIGURE_FORM_PADDING: f32 = 32.0;
+const CONFIGURE_FIELD_PADDING: f32 = 16.0;
+/// Room past the last character, same allowance the old grow-to-fit used.
+const CONFIGURE_ROOM_PAST_LAST: f32 = 48.0;
+
+/// Fixed Configure size. Typing does not change it. Dragging can make it larger.
 ///
-/// An empty or short key stays at [`CONFIGURE_MIN_WIDTH`], which fits the
-/// label and the buttons. A longer key grows by one 16px font unit per
-/// character, plus the form padding, the field padding, and 48px of room
-/// past the last character. The window is not shrink-wrapped to the text.
-fn configure_width(key: &str) -> f32 {
-    let glyphs = key.chars().count() as f32;
-    let form_padding = 32.0;
-    let field_padding = 16.0;
-    let room_past_last = 48.0;
-    (glyphs * 16.0 + form_padding + field_padding + room_past_last)
-        .max(CONFIGURE_MIN_WIDTH)
-}
+/// Width is one 16px unit per glyph of a long key, plus the form padding, the
+/// field padding, and room past the last character. Height fits the key field,
+/// the three save choices, and the buttons.
+const CONFIGURE_WIDTH: f32 = CONFIGURE_KEY_GLYPHS * 16.0
+    + CONFIGURE_FORM_PADDING
+    + CONFIGURE_FIELD_PADDING
+    + CONFIGURE_ROOM_PAST_LAST;
+const CONFIGURE_HEIGHT: f32 = 520.0;
 
-fn configure_size(key: &str, height: f32) -> iced::Size {
-    iced::Size::new(configure_width(key), height.max(CONFIGURE_MIN_HEIGHT))
-}
-
-fn configure_window(draft: &str) -> window::Settings {
-    window::Settings {
-        size: configure_size(draft, CONFIGURE_HEIGHT),
+fn configure_window() -> window::Settings {
+    let size = iced::Size::new(
+        CONFIGURE_WIDTH.max(CONFIGURE_MIN_WIDTH),
+        CONFIGURE_HEIGHT,
+    );
+    apply_desktop_id(window::Settings {
+        size,
         position: window::Position::Centered,
-        min_size: Some(iced::Size::new(
-            CONFIGURE_MIN_WIDTH,
-            CONFIGURE_MIN_HEIGHT,
-        )),
+        // The floor is the fixed size, so a drag can only make the window larger.
+        min_size: Some(size),
         resizable: true,
         // A required prompt stays up. Optional Configure closes from Cancel.
         exit_on_close_request: false,
         ..window::Settings::default()
-    }
+    })
 }
 
 fn configure_input_id() -> iced::widget::text_input::Id {
@@ -3301,14 +3425,13 @@ fn configure_input_id() -> iced::widget::text_input::Id {
 fn spawn_configure(
     draft: String, destination: Option<credential::Store>, required: bool,
 ) -> (ConfigureWindow, Task<Message>) {
-    let (id, open) = window::open(configure_window(&draft));
+    let (id, open) = window::open(configure_window());
     let window = ConfigureWindow {
         id,
         draft,
         destination,
         error: String::new(),
         required,
-        height: CONFIGURE_HEIGHT,
         focus: 0,
     };
     // Focus runs from PopupOpened, after this window's widgets exist.
@@ -3409,14 +3532,16 @@ fn configure_view(configure: &ConfigureWindow) -> Element<'_, Message> {
 
 fn popup_window(fields: usize) -> window::Settings {
     let height = (200.0 + fields as f32 * 72.0).clamp(220.0, 680.0);
-    window::Settings {
+    apply_desktop_id(window::Settings {
         size: iced::Size::new(560.0, height),
         position: window::Position::Centered,
         min_size: Some(iced::Size::new(420.0, 200.0)),
         resizable: true,
+        // True closes only this popup. `WindowClosed` then restores the
+        // main view. It does not exit the process.
         exit_on_close_request: true,
         ..window::Settings::default()
-    }
+    })
 }
 
 /// Configure window. `draft` is the credential being edited.
@@ -3428,8 +3553,6 @@ struct ConfigureWindow {
     error: String,
     /// First launch, or a later launch that still has no key.
     required: bool,
-    /// Kept across keystrokes so a resize does not snap the height.
-    height: f32,
     /// 0 is the API key. 1, 2, and 3 are the save destinations.
     focus: usize,
 }
@@ -5027,15 +5150,26 @@ mod tests {
     }
 
     #[test]
-    fn configure_window_is_wider_than_the_key_and_has_a_minimum() {
-        assert_eq!(configure_width(""), CONFIGURE_MIN_WIDTH);
-        assert_eq!(configure_width("abc"), CONFIGURE_MIN_WIDTH);
-        let eighty = "k".repeat(80);
-        let wide = configure_width(&eighty);
-        assert!(wide > CONFIGURE_MIN_WIDTH);
-        assert!(wide > eighty.chars().count() as f32 * 16.0);
-        let longer = configure_width(&"k".repeat(120));
-        assert!(longer > wide);
+    fn configure_window_is_fixed_and_wide_enough_for_a_long_key() {
+        assert!(CONFIGURE_WIDTH >= CONFIGURE_MIN_WIDTH);
+        assert!(CONFIGURE_WIDTH > CONFIGURE_KEY_GLYPHS * 16.0);
+        assert_eq!(
+            CONFIGURE_WIDTH,
+            CONFIGURE_KEY_GLYPHS * 16.0
+                + CONFIGURE_FORM_PADDING
+                + CONFIGURE_FIELD_PADDING
+                + CONFIGURE_ROOM_PAST_LAST
+        );
+        let short = configure_window();
+        let typed = configure_window();
+        assert_eq!(short.size, typed.size);
+        assert_eq!(
+            short.size,
+            iced::Size::new(CONFIGURE_WIDTH, CONFIGURE_HEIGHT)
+        );
+        assert!(short.resizable);
+        assert_eq!(short.min_size, Some(short.size));
+        assert!(CONFIGURE_HEIGHT >= 400.0);
     }
 
     #[test]

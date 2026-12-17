@@ -4,6 +4,11 @@ Name=rnadesk
 GenericName=NetActuate API
 Comment=NetActuate API desktop window
 Exec=/usr/libexec/rnadesk-launch
+Icon=rnadesk
 Terminal=false
 Categories=Network;
 StartupNotify=true
+# X11 WM_CLASS class and Wayland app_id. iced writes
+# platform_specific.application_id via winit with_name; rnadesk sets that
+# id to rnadesk. GNOME's default match is the Exec basename (rnadesk-launch).
+StartupWMClass=rnadesk

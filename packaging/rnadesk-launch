@@ -52,4 +52,15 @@ if [ -z "${API_KEY:-}" ] && [ -n "${HOME:-}" ] && [ -f "$conf" ]; then
   unset parsed
 fi
 
+# GNOME sets these when StartupNotify=true. Do not unset them. exec keeps
+# the environment, and the window reads the token when it is mapped.
+if [ -n "${DESKTOP_STARTUP_ID+x}" ]; then
+  export DESKTOP_STARTUP_ID
+fi
+if [ -n "${XDG_ACTIVATION_TOKEN+x}" ]; then
+  export XDG_ACTIVATION_TOKEN
+fi
+
+# Replace this shell so a .desktop launch tracks rnadesk, not a parent
+# waiting on a child. The desktop entry's process is the binary.
 exec /usr/bin/rnadesk "$@"

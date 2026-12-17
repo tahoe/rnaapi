@@ -77,12 +77,13 @@ jobs:
           install -m 0755 target/release/rnadesk "${out}/rnadesk-${triple}"
 
           stage="${RUNNER_TEMP}/deb"
-          mkdir -p "${stage}/DEBIAN" "${stage}/usr/bin" "${stage}/usr/libexec" "${stage}/usr/share/applications"
+          mkdir -p "${stage}/DEBIAN" "${stage}/usr/bin" "${stage}/usr/libexec" "${stage}/usr/share/applications" "${stage}/usr/share/icons/hicolor/512x512/apps"
           install -m 0755 target/release/rnacli "${stage}/usr/bin/rnacli"
           install -m 0755 target/release/rnatui "${stage}/usr/bin/rnatui"
           install -m 0755 target/release/rnadesk "${stage}/usr/bin/rnadesk"
           install -m 0755 packaging/rnadesk-launch "${stage}/usr/libexec/rnadesk-launch"
           install -m 0644 packaging/rnadesk.desktop "${stage}/usr/share/applications/rnadesk.desktop"
+          install -m 0644 pics/rnadesk.png "${stage}/usr/share/icons/hicolor/512x512/apps/rnadesk.png"
           {
             echo "Package: rnaapi"
             echo "Version: ${version}"
@@ -100,7 +101,7 @@ jobs:
 
           top="${RUNNER_TEMP}/rpmbuild"
           mkdir -p "${top}/BUILD" "${top}/RPMS" "${top}/SOURCES" "${top}/SPECS" "${top}/SRPMS"
-          cp target/release/rnacli target/release/rnatui target/release/rnadesk packaging/rnadesk-launch packaging/rnadesk.desktop "${top}/SOURCES/"
+          cp target/release/rnacli target/release/rnatui target/release/rnadesk packaging/rnadesk-launch packaging/rnadesk.desktop pics/rnadesk.png "${top}/SOURCES/"
           cat > "${top}/SPECS/rnaapi.spec" <<EOF
           Name: rnaapi
           Version: ${version}
@@ -115,12 +116,13 @@ jobs:
           rnacli is the CLI. rnatui is the terminal UI. rnadesk is the desktop window. All three are installed under /usr/bin. rnadesk.desktop is installed under /usr/share/applications and starts rnadesk through /usr/libexec/rnadesk-launch.
 
           %install
-          mkdir -p %{buildroot}/usr/bin %{buildroot}/usr/libexec %{buildroot}/usr/share/applications
+          mkdir -p %{buildroot}/usr/bin %{buildroot}/usr/libexec %{buildroot}/usr/share/applications %{buildroot}/usr/share/icons/hicolor/512x512/apps
           install -m 0755 %{_sourcedir}/rnacli %{buildroot}/usr/bin/rnacli
           install -m 0755 %{_sourcedir}/rnatui %{buildroot}/usr/bin/rnatui
           install -m 0755 %{_sourcedir}/rnadesk %{buildroot}/usr/bin/rnadesk
           install -m 0755 %{_sourcedir}/rnadesk-launch %{buildroot}/usr/libexec/rnadesk-launch
           install -m 0644 %{_sourcedir}/rnadesk.desktop %{buildroot}/usr/share/applications/rnadesk.desktop
+          install -m 0644 %{_sourcedir}/rnadesk.png %{buildroot}/usr/share/icons/hicolor/512x512/apps/rnadesk.png
 
           %files
           /usr/bin/rnacli
@@ -128,17 +130,19 @@ jobs:
           /usr/bin/rnadesk
           /usr/libexec/rnadesk-launch
           /usr/share/applications/rnadesk.desktop
+          /usr/share/icons/hicolor/512x512/apps/rnadesk.png
           EOF
           rpmbuild --define "_topdir ${top}" -bb "${top}/SPECS/rnaapi.spec"
           cp "${top}/RPMS/${rpm_arch}/rnaapi-${version}-1.${rpm_arch}.rpm" "${out}/"
 
           pacman="${RUNNER_TEMP}/pacman"
-          mkdir -p "${pacman}/usr/bin" "${pacman}/usr/libexec" "${pacman}/usr/share/applications"
+          mkdir -p "${pacman}/usr/bin" "${pacman}/usr/libexec" "${pacman}/usr/share/applications" "${pacman}/usr/share/icons/hicolor/512x512/apps"
           install -m 0755 target/release/rnacli "${pacman}/usr/bin/rnacli"
           install -m 0755 target/release/rnatui "${pacman}/usr/bin/rnatui"
           install -m 0755 target/release/rnadesk "${pacman}/usr/bin/rnadesk"
           install -m 0755 packaging/rnadesk-launch "${pacman}/usr/libexec/rnadesk-launch"
           install -m 0644 packaging/rnadesk.desktop "${pacman}/usr/share/applications/rnadesk.desktop"
+          install -m 0644 pics/rnadesk.png "${pacman}/usr/share/icons/hicolor/512x512/apps/rnadesk.png"
           size=$(du -sb "${pacman}/usr" | awk '{ print $1 }')
           cat > "${pacman}/.PKGINFO" <<EOF
           pkgname = rnaapi
@@ -182,7 +186,7 @@ jobs:
           mkdir -p /home/builder/pkg /home/builder/packages
           chown builder:builder /home/builder/packages
           cp /tmp/apk-target/release/rnacli /tmp/apk-target/release/rnatui /tmp/apk-target/release/rnadesk /home/builder/pkg/
-          cp /src/packaging/rnadesk-launch /src/packaging/rnadesk.desktop /home/builder/pkg/
+          cp /src/packaging/rnadesk-launch /src/packaging/rnadesk.desktop /src/pics/rnadesk.png /home/builder/pkg/
           cat > /home/builder/pkg/APKBUILD <<APK
           # Maintainer: Dennis Durling <djdtahoe@gmail.com>
           pkgname=rnaapi
@@ -193,7 +197,7 @@ jobs:
           arch="${APK_ARCH}"
           license="GPL-3.0-only"
           depends="libssl3 zlib zstd-libs libxkbcommon"
-          source="rnacli rnatui rnadesk rnadesk-launch rnadesk.desktop"
+          source="rnacli rnatui rnadesk rnadesk-launch rnadesk.desktop rnadesk.png"
           options="!check"
           package() {
             install -Dm755 "\$srcdir/rnacli" "\$pkgdir"/usr/bin/rnacli
@@ -201,6 +205,7 @@ jobs:
             install -Dm755 "\$srcdir/rnadesk" "\$pkgdir"/usr/bin/rnadesk
             install -Dm755 "\$srcdir/rnadesk-launch" "\$pkgdir"/usr/libexec/rnadesk-launch
             install -Dm644 "\$srcdir/rnadesk.desktop" "\$pkgdir"/usr/share/applications/rnadesk.desktop
+            install -Dm644 "\$srcdir/rnadesk.png" "\$pkgdir"/usr/share/icons/hicolor/512x512/apps/rnadesk.png
           }
           APK
           chown -R builder:builder /home/builder/pkg

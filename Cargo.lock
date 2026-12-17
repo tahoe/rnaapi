@@ -3643,7 +3643,7 @@ dependencies = [
 
 [[package]]
 name = "rnaapi"
-version = "2.3.3"
+version = "2.3.4"
 dependencies = [
  "anyhow",
  "dotenvy",
@@ -3660,7 +3660,7 @@ dependencies = [
 
 [[package]]
 name = "rnaapi_derive"
-version = "2.3.3"
+version = "2.3.4"
 dependencies = [
  "proc-macro2",
  "quote",
@@ -3669,7 +3669,7 @@ dependencies = [
 
 [[package]]
 name = "rnacli"
-version = "2.3.3"
+version = "2.3.4"
 dependencies = [
  "anyhow",
  "chrono",
@@ -3682,22 +3682,26 @@ dependencies = [
 
 [[package]]
 name = "rnadesk"
-version = "2.3.3"
+version = "2.3.4"
 dependencies = [
  "anyhow",
  "dark-light",
  "iced",
  "keyring",
+ "libc",
  "rfd",
  "rnaapi",
  "serde",
  "serde_yaml",
  "tokio",
+ "wayland-client",
+ "wayland-protocols",
+ "x11rb",
 ]
 
 [[package]]
 name = "rnatui"
-version = "2.3.3"
+version = "2.3.4"
 dependencies = [
  "anyhow",
  "arboard",

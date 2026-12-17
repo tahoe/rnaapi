@@ -1016,9 +1016,22 @@ mod tests {
         let launch =
             std::fs::read_to_string(root.join("rnadesk-launch")).unwrap();
         assert!(desktop.contains("Exec=/usr/libexec/rnadesk-launch"));
+        assert!(desktop.contains("Icon=rnadesk"));
         assert!(launch.contains(ENV_VAR));
         assert!(launch.contains(".config/rnadesk/conf.yaml"));
         assert!(launch.contains("exec /usr/bin/rnadesk"));
+        let icon =
+            Path::new(env!("CARGO_MANIFEST_DIR")).join("../pics/rnadesk.png");
+        assert!(icon.is_file(), "rnadesk icon png is missing");
+        let workflow = std::fs::read_to_string(
+            Path::new(env!("CARGO_MANIFEST_DIR"))
+                .join("../.github/workflows/release.yml"),
+        )
+        .unwrap();
+        assert!(
+            workflow
+                .contains("/usr/share/icons/hicolor/512x512/apps/rnadesk.png")
+        );
         assert!(!launch.contains("echo \"$API_KEY\""));
         assert!(!launch.contains("echo $API_KEY"));
         assert!(!launch.contains("printenv API_KEY"));
