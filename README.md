@@ -40,6 +40,11 @@ Terminal UI for the same API. Tabs are Servers, SSH keys, Locations, DNS, and Ac
 
 ## Install
 
+Desktop UI for the same API. Same basic functionality as rnatui but for mac/linux desktop
+
+![Servers tab](pics/rnadesk.png)
+
+
 From the workspace root:
 
 ```bash
