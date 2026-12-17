@@ -1,0 +1,55 @@
+#!/bin/sh
+# Start rnadesk with API_KEY from the environment. When that variable is
+# unset or empty, read api_key from ~/.config/rnadesk/conf.yaml and export
+# API_KEY. The value is not printed.
+set -eu
+
+conf="${HOME:-}/.config/rnadesk/conf.yaml"
+if [ -z "${API_KEY:-}" ] && [ -n "${HOME:-}" ] && [ -f "$conf" ]; then
+  parsed=$(awk '
+    function unquote(line,    n, q, i, c, nxt, out, sq) {
+      n = length(line)
+      sq = sprintf("%c", 39)
+      if (n >= 2 && substr(line, 1, 1) == "\"" && substr(line, n, 1) == "\"") {
+        q = substr(line, 2, n - 2)
+        out = ""
+        i = 1
+        while (i <= length(q)) {
+          c = substr(q, i, 1)
+          if (c == "\\" && i < length(q)) {
+            i++
+            nxt = substr(q, i, 1)
+            if (nxt == "n") out = out "\n"
+            else if (nxt == "r") out = out "\r"
+            else if (nxt == "t") out = out "\t"
+            else out = out nxt
+          } else {
+            out = out c
+          }
+          i++
+        }
+        return out
+      }
+      if (n >= 2 && substr(line, 1, 1) == sq && substr(line, n, 1) == sq) {
+        q = substr(line, 2, n - 2)
+        gsub(sq sq, sq, q)
+        return q
+      }
+      return line
+    }
+    /^api_key:[[:space:]]*/ {
+      line = $0
+      sub(/^api_key:[[:space:]]*/, "", line)
+      sub(/[[:space:]]+$/, "", line)
+      print unquote(line)
+      exit
+    }
+  ' "$conf") || parsed=
+  if [ -n "${parsed}" ]; then
+    API_KEY=$parsed
+    export API_KEY
+  fi
+  unset parsed
+fi
+
+exec /usr/bin/rnadesk "$@"

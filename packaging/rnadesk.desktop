@@ -1,0 +1,9 @@
+[Desktop Entry]
+Type=Application
+Name=rnadesk
+GenericName=NetActuate API
+Comment=NetActuate API desktop window
+Exec=/usr/libexec/rnadesk-launch
+Terminal=false
+Categories=Network;
+StartupNotify=true

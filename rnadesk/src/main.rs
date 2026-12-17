@@ -24,35 +24,41 @@
 //! preference) through the `dark-light` crate. That crate reads
 //! `AppleInterfaceStyle` on macOS and `AppsUseLightTheme` on Windows.
 //!
-//! `API_KEY` is required. `API_ADDRESS` is optional and defaults to
+//! `API_KEY` is the credential `rnacli` and `rnatui` already read. Configure,
+//! at the top right, shows that value and writes it either into the shell rc
+//! files this account uses or into `~/.config/rnadesk/conf.yaml`. The first
+//! launch with no key opens that window and stays there until the key is
+//! saved. Later launches use `API_KEY` when it is set, and the yaml file when
+//! it is not. `API_ADDRESS` is optional and defaults to
 //! `https://vapi2.netactuate.com/api/`.
 
 use std::collections::HashMap;
 use std::future::Future;
 use std::sync::Arc;
 
+use iced::advanced::widget::operation::{Focusable, Operation, Outcome};
+use iced::advanced::widget::tree::{self, Tree};
+use iced::advanced::{Overlay, Widget, layout, overlay};
 use iced::font::{Family, Font, Weight};
 use iced::futures::{SinkExt, Stream};
 use iced::widget::button::{self as button_style, Status as ButtonStatus};
-use iced::advanced::widget::tree::{self, Tree};
-use iced::advanced::{layout, overlay, Overlay, Widget};
 use iced::widget::{
-    button, column, container, horizontal_rule, pane_grid, row, scrollable,
-    text, text_input,
+    button, column, container, horizontal_rule, horizontal_space, pane_grid,
+    radio, row, scrollable, text, text_input,
 };
 use iced::{
-    alignment, border, event, mouse, window, Background, Border, Element,
-    Length, Point, Rectangle, Size, Subscription, Task, Theme, Vector,
+    Background, Border, Element, Length, Point, Rectangle, Size, Subscription,
+    Task, Theme, Vector, alignment, border, event, mouse, window,
 };
-use rnaapi::config::Settings;
+use rnaapi::NaClient;
 use rnaapi::endpoints::{
     CancelPackage, DedicatedAction, DeleteServer, Details, IPv4, IPv6, Image,
     Invoices, Location, MetalServer, MonthlyBw, Package, Plan, Record,
     RecordBody, RecordUpdate, SSHKeys, Server, ServerBuildRequest, ServerPower,
-    Sizes,
-    SrvJob, SrvStatus, SshKeyBody, Zone, ZoneBody,
+    Sizes, SrvJob, SrvStatus, SshKeyBody, Zone, ZoneBody,
 };
-use rnaapi::NaClient;
+
+mod credential;
 
 fn main() -> iced::Result {
     iced::daemon(App::title, App::update, App::view)
@@ -203,6 +209,17 @@ struct App {
     zone: Option<usize>,
     zone_detail: Option<Detail>,
     account: Option<Detail>,
+    /// Current API key. Empty until launch finds one or Configure saves one.
+    api_key: String,
+    /// Destination of the last save. Absent until Dennis chooses one.
+    destination: Option<credential::Store>,
+    configure: Option<ConfigureWindow>,
+    /// A list reload is in flight. The 10 second tick does not start another.
+    servers_loading: bool,
+    keys_loading: bool,
+    locations_loading: bool,
+    zones_loading: bool,
+    account_loading: bool,
 }
 
 #[derive(Debug, Clone)]
@@ -214,14 +231,34 @@ enum Message {
     Server(usize),
     ServerPane(Result<PaneData, String>),
     Key(usize),
-    Keys(Result<Vec<KeyRow>, String>),
+    /// The bool is quiet: a background refresh keeps the selection and the log.
+    Keys(Result<Vec<KeyRow>, String>, bool),
     Location(usize),
-    Locations(Result<Vec<LocRow>, String>),
+    Locations(Result<Vec<LocRow>, String>, bool),
     LocationDetail(Result<Detail, String>),
     Zone(usize),
-    Zones(Result<Vec<ZoneListRow>, String>),
+    Zones(Result<Vec<ZoneListRow>, String>, bool),
     ZoneDetail(Result<Detail, String>),
-    Account(Result<Detail, String>),
+    Account(Result<Detail, String>, bool),
+    ServerList(Result<Vec<DeskServer>, String>),
+    RefreshLists,
+    /// Tab or Shift+Tab inside a popup form. `forward` is Tab.
+    CycleFields {
+        window: window::Id,
+        forward: bool,
+    },
+    /// A click landed on a form field. The index is that field.
+    FieldFocused(window::Id, usize),
+    /// Space or Enter on the focused radio, or Space on a closed menu.
+    /// `open_menu` is Space. Enter only selects a Configure radio, so a
+    /// menu's own Enter (accept the highlighted row) is left alone.
+    FormActivate {
+        window: window::Id,
+        open_menu: bool,
+    },
+    /// The focus operation has been applied. iced 0.13 does not redraw
+    /// after a widget operation, so this message exists to paint the caret.
+    FocusPainted,
     Command(&'static str),
     PromptInput(window::Id, usize, String),
     ChoiceOpen(window::Id, usize),
@@ -238,7 +275,22 @@ enum Message {
     PopupOpened(window::Id),
     WindowClosed(window::Id),
     PaneResized(pane_grid::ResizeEvent),
-    WindowWidth(window::Id, f32),
+    WindowSized(window::Id, iced::Size),
+    Configure,
+    ConfigureDraft(DraftKey),
+    ConfigureStore(credential::Store),
+    ConfigureSave,
+    CloseRequested(window::Id),
+}
+
+/// Text from the Configure field. Debug output does not include the secret.
+#[derive(Clone)]
+struct DraftKey(String);
+
+impl std::fmt::Debug for DraftKey {
+    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        formatter.write_str("DraftKey")
+    }
 }
 
 #[derive(Clone)]
@@ -268,6 +320,13 @@ struct PaneData {
 
 impl App {
     fn title(&self, window: window::Id) -> String {
+        if self
+            .configure
+            .as_ref()
+            .is_some_and(|configure| configure.id == window)
+        {
+            return "Configure".to_string();
+        }
         self.popups
             .get(&window)
             .map(|prompt| prompt.title.clone())
@@ -281,17 +340,37 @@ impl App {
     fn subscription(&self) -> Subscription<Message> {
         Subscription::batch([
             Subscription::run(scheme_stream),
-            event::listen_with(window_width_event),
+            event::listen_with(window_sized_event),
             event::listen_with(escape_event),
+            event::listen_with(tab_event),
             window::close_events().map(Message::WindowClosed),
+            window::close_requests().map(Message::CloseRequested),
+            iced::time::every(LIST_REFRESH).map(|_| Message::RefreshLists),
         ])
     }
 
     fn boot() -> (Self, Task<Message>) {
-        let (main, open) = window::open(main_window());
-        let host = Settings::new()
-            .map(|settings| api_host(&settings.api_url))
-            .unwrap_or_else(|_| api_host(Settings::API_ADDRESS));
+        let loaded = credential::resolve();
+        let api_key = loaded.api_key.unwrap_or_default();
+        if !api_key.is_empty() {
+            credential::export_process_key(&api_key);
+        }
+        let destination = loaded.destination;
+        let configure_error = loaded.error;
+        let (main, open_main) = window::open(main_window());
+        let mut tasks = vec![open_main.map(Message::PopupOpened)];
+        let configure = if api_key.is_empty() {
+            let (mut window, open) =
+                spawn_configure(String::new(), destination, true);
+            if let Some(err) = configure_error {
+                window.error = err;
+            }
+            tasks.push(open);
+            Some(window)
+        } else {
+            tasks.push(Task::perform(load_boot(), Message::Boot));
+            None
+        };
         (
             Self {
                 theme: system_theme(),
@@ -301,7 +380,7 @@ impl App {
                 popups: HashMap::new(),
                 return_to: HashMap::new(),
                 log: Vec::new(),
-                host,
+                host: api_host(&loaded.api_url),
                 banner: String::new(),
                 banner_error: false,
                 client: None,
@@ -321,11 +400,16 @@ impl App {
                 zone: None,
                 zone_detail: None,
                 account: None,
+                api_key,
+                destination,
+                configure,
+                servers_loading: false,
+                keys_loading: false,
+                locations_loading: false,
+                zones_loading: false,
+                account_loading: false,
             },
-            Task::batch([
-                open.map(Message::PopupOpened),
-                Task::perform(load_boot(), Message::Boot),
-            ]),
+            Task::batch(tasks),
         )
     }
 
@@ -371,17 +455,45 @@ impl App {
                 self.tab = tab;
                 match tab {
                     TabId::Servers => self.load_selected_server(),
-                    TabId::SshKeys if self.keys.is_empty() => {
-                        self.fetch(load_keys, Message::Keys)
+                    TabId::SshKeys
+                        if self.client.is_some()
+                            && self.keys.is_empty()
+                            && !self.keys_loading =>
+                    {
+                        self.keys_loading = true;
+                        self.fetch(load_keys, |result| {
+                            Message::Keys(result, false)
+                        })
                     }
-                    TabId::Locations if self.locations.is_empty() => {
-                        self.fetch(load_locations, Message::Locations)
+                    TabId::Locations
+                        if self.client.is_some()
+                            && self.locations.is_empty()
+                            && !self.locations_loading =>
+                    {
+                        self.locations_loading = true;
+                        self.fetch(load_locations, |result| {
+                            Message::Locations(result, false)
+                        })
                     }
-                    TabId::Dns if self.zones.is_empty() => {
-                        self.fetch(load_zones, Message::Zones)
+                    TabId::Dns
+                        if self.client.is_some()
+                            && self.zones.is_empty()
+                            && !self.zones_loading =>
+                    {
+                        self.zones_loading = true;
+                        self.fetch(load_zones, |result| {
+                            Message::Zones(result, false)
+                        })
                     }
-                    TabId::Account if self.account.is_none() => {
-                        self.fetch(load_account, Message::Account)
+                    TabId::Account
+                        if self.client.is_some()
+                            && self.account.is_none()
+                            && !self.account_loading =>
+                    {
+                        self.account_loading = true;
+                        self.fetch(load_account, |result| {
+                            Message::Account(result, false)
+                        })
                     }
                     _ => Task::none(),
                 }
@@ -405,7 +517,8 @@ impl App {
                         }) {
                             if let Some(status) = data.status
                                 && let Some(index) = self.server
-                                && let Some(server) = self.servers.get_mut(index)
+                                && let Some(server) =
+                                    self.servers.get_mut(index)
                             {
                                 server.status = status;
                             }
@@ -426,18 +539,9 @@ impl App {
                 self.key = Some(index);
                 Task::none()
             }
-            Message::Keys(result) => {
-                match result {
-                    Ok(rows) => {
-                        self.keys = rows;
-                        self.key = self.keys.first().map(|_| 0);
-                        self.remember_quiet(loaded_line(
-                            "ssh keys",
-                            self.keys.len(),
-                        ));
-                    }
-                    Err(err) => self.remember(err, true),
-                }
+            Message::Keys(result, quiet) => {
+                self.keys_loading = false;
+                self.apply_keys(result, quiet);
                 Task::none()
             }
             Message::Location(index) => {
@@ -447,24 +551,14 @@ impl App {
                 else {
                     return Task::none();
                 };
-                self.fetch(move |client| load_location(client, id), Message::LocationDetail)
+                self.fetch(
+                    move |client| load_location(client, id),
+                    Message::LocationDetail,
+                )
             }
-            Message::Locations(result) => {
-                match result {
-                    Ok(rows) => {
-                        self.locations = rows;
-                        self.location = self.locations.first().map(|_| 0);
-                        self.remember_quiet(loaded_line(
-                            "locations",
-                            self.locations.len(),
-                        ));
-                    }
-                    Err(err) => self.remember(err, true),
-                }
-                if let Some(index) = self.location {
-                    return self.update(Message::Location(index));
-                }
-                Task::none()
+            Message::Locations(result, quiet) => {
+                self.locations_loading = false;
+                self.apply_locations(result, quiet)
             }
             Message::LocationDetail(result) => {
                 match result {
@@ -479,21 +573,14 @@ impl App {
                 let Some(id) = self.zones.get(index).map(|row| row.id) else {
                     return Task::none();
                 };
-                self.fetch(move |client| load_zone(client, id), Message::ZoneDetail)
+                self.fetch(
+                    move |client| load_zone(client, id),
+                    Message::ZoneDetail,
+                )
             }
-            Message::Zones(result) => {
-                match result {
-                    Ok(rows) => {
-                        self.zones = rows;
-                        self.zone = self.zones.first().map(|_| 0);
-                        self.remember_quiet(loaded_line("zones", self.zones.len()));
-                    }
-                    Err(err) => self.remember(err, true),
-                }
-                if let Some(index) = self.zone {
-                    return self.update(Message::Zone(index));
-                }
-                Task::none()
+            Message::Zones(result, quiet) => {
+                self.zones_loading = false;
+                self.apply_zones(result, quiet)
             }
             Message::ZoneDetail(result) => {
                 match result {
@@ -508,16 +595,30 @@ impl App {
                 }
                 Task::none()
             }
-            Message::Account(result) => {
-                match result {
-                    Ok(detail) => {
-                        self.account = Some(detail);
-                        self.remember_quiet("account loaded");
-                    }
-                    Err(err) => self.remember(err, true),
-                }
+            Message::Account(result, quiet) => {
+                self.account_loading = false;
+                self.apply_account(result, quiet);
                 Task::none()
             }
+            Message::ServerList(result) => {
+                self.servers_loading = false;
+                match result {
+                    Ok(rows) => self.apply_server_rows(rows),
+                    Err(err) => {
+                        self.note_list_error(err, true);
+                        Task::none()
+                    }
+                }
+            }
+            Message::RefreshLists => self.refresh_visible_list(),
+            Message::CycleFields { window, forward } => {
+                self.cycle_popup_fields(window, forward)
+            }
+            Message::FieldFocused(id, index) => self.field_focused(id, index),
+            Message::FormActivate { window, open_menu } => {
+                self.activate_focused(window, open_menu)
+            }
+            Message::FocusPainted => Task::none(),
             Message::Command(label) => self.open_command(label),
             Message::PromptInput(id, index, value) => {
                 if let Some(prompt) = self.popups.get_mut(&id) {
@@ -531,8 +632,10 @@ impl App {
             }
             Message::ChoiceOpen(id, index) => {
                 if let Some(prompt) = self.popups.get_mut(&id) {
+                    prompt.focus = index;
                     for (slot, field) in prompt.fields.iter_mut().enumerate() {
-                        if let FieldKind::Menu { open, query, .. } = &mut field.kind
+                        if let FieldKind::Menu { open, query, .. } =
+                            &mut field.kind
                         {
                             if slot == index {
                                 *open = true;
@@ -543,7 +646,7 @@ impl App {
                         }
                     }
                 }
-                iced::widget::text_input::focus(choice_input_id(id, index))
+                focus_input(choice_input_id(id, index))
             }
             Message::ChoiceQuery(id, index, text) => {
                 if let Some(prompt) = self.popups.get_mut(&id) {
@@ -588,7 +691,8 @@ impl App {
                     filter_choices(options, query).into_iter().next().cloned()
                 });
                 if let Some(choice) = choice {
-                    return self.update(Message::ChoicePicked(id, index, choice));
+                    return self
+                        .update(Message::ChoicePicked(id, index, choice));
                 }
                 self.update(Message::ChoiceClose(id, index))
             }
@@ -651,7 +755,16 @@ impl App {
                 }
                 Task::none()
             }
-            Message::DismissPopup(id) => self.dismiss_popup(id),
+            Message::DismissPopup(id) => {
+                if self
+                    .configure
+                    .as_ref()
+                    .is_some_and(|configure| configure.id == id)
+                {
+                    return self.dismiss_configure();
+                }
+                self.dismiss_popup(id)
+            }
             Message::PromptSubmit(id) => self.submit_prompt(id),
             Message::CommandDone(id, result) => {
                 // A dismissed popup drops the result so the main window stays.
@@ -668,21 +781,63 @@ impl App {
                 self.remember(line, error);
                 window::close(id)
             }
-            Message::PopupOpened(_id) => Task::none(),
+            Message::PopupOpened(id) => self.focus_opened_popup(id),
             Message::WindowClosed(id) => {
                 if id == self.main {
                     return iced::exit();
                 }
+                if self
+                    .configure
+                    .as_ref()
+                    .is_some_and(|configure| configure.id == id)
+                {
+                    return self.reopen_required_configure(id);
+                }
                 self.dismiss_closed_popup(id);
                 Task::none()
             }
+            Message::CloseRequested(id) => {
+                if self
+                    .configure
+                    .as_ref()
+                    .is_some_and(|configure| configure.id == id)
+                {
+                    return self.dismiss_configure();
+                }
+                Task::none()
+            }
+            Message::Configure => self.open_configure(),
+            Message::ConfigureDraft(draft) => {
+                let Some(configure) = self.configure.as_mut() else {
+                    return Task::none();
+                };
+                configure.draft = draft.0;
+                configure.error.clear();
+                window::resize(
+                    configure.id,
+                    configure_size(&configure.draft, configure.height),
+                )
+            }
+            Message::ConfigureStore(store) => {
+                if let Some(configure) = &mut self.configure {
+                    configure.destination = Some(store);
+                    configure.error.clear();
+                }
+                Task::none()
+            }
+            Message::ConfigureSave => self.save_configure(),
             Message::PaneResized(event) => {
                 apply_pane_resize(&mut self.panes, event.split, event.ratio);
                 Task::none()
             }
-            Message::WindowWidth(id, width) => {
-                if id == self.main && width > 1.0 {
-                    self.window_width = width;
+            Message::WindowSized(id, size) => {
+                if id == self.main && size.width > 1.0 {
+                    self.window_width = size.width;
+                }
+                if let Some(configure) = self.configure.as_mut() {
+                    if configure.id == id && size.height > 1.0 {
+                        configure.height = size.height;
+                    }
                 }
                 Task::none()
             }
@@ -758,6 +913,7 @@ impl App {
                         mbpkgid: server.mbpkgid,
                         is_virtual: server.kind == "virtual",
                     },
+                    focus: 0,
                 }
             }
             "Create server" => build_server_prompt(
@@ -787,6 +943,7 @@ impl App {
                         mbpkgid: server.mbpkgid,
                         fqdn: server.fqdn,
                     },
+                    focus: 0,
                 }
             }
             "Cancel" => {
@@ -824,6 +981,7 @@ impl App {
                         mbpkgid: server.mbpkgid,
                         fqdn: server.fqdn,
                     },
+                    focus: 0,
                 }
             }
             "New key" => build_prompt(
@@ -843,6 +1001,7 @@ impl App {
                     ],
                     error: String::new(),
                     action: DeskAction::UpdateKey { id: key.id },
+                    focus: 0,
                 }
             }
             "Delete" => {
@@ -856,6 +1015,7 @@ impl App {
                         id: key.id,
                         name: key.name,
                     },
+                    focus: 0,
                 }
             }
             "New zone" => DeskPrompt {
@@ -868,6 +1028,7 @@ impl App {
                 ],
                 error: String::new(),
                 action: DeskAction::CreateZone,
+                focus: 0,
             },
             "Delete zone" => {
                 let zone = zone.unwrap();
@@ -880,6 +1041,7 @@ impl App {
                         id: zone.id,
                         name: zone.name,
                     },
+                    focus: 0,
                 }
             }
             "New record" => {
@@ -914,6 +1076,7 @@ impl App {
                     fields: vec![prompt_field("id", "")],
                     error: String::new(),
                     action: DeskAction::DeleteRecord { zone: zone.name },
+                    focus: 0,
                 }
             }
             _ => return Task::none(),
@@ -1024,12 +1187,121 @@ impl App {
         }
     }
 
+    fn open_configure(&mut self) -> Task<Message> {
+        if let Some(configure) = &self.configure {
+            return window::gain_focus(configure.id);
+        }
+        let place = self.capture_place();
+        let required = self.api_key.is_empty();
+        let (window, open) =
+            spawn_configure(self.api_key.clone(), self.destination, required);
+        if !required {
+            self.return_to.insert(window.id, place);
+        }
+        self.configure = Some(window);
+        open
+    }
+
+    fn dismiss_configure(&mut self) -> Task<Message> {
+        let Some(configure) = &self.configure else {
+            return Task::none();
+        };
+        if configure.required {
+            return Task::none();
+        }
+        let id = configure.id;
+        self.configure = None;
+        if let Some(place) = self.return_to.remove(&id) {
+            self.restore_place(place);
+        }
+        window::close(id)
+    }
+
+    /// A required Configure window closed without a save. Open it again.
+    fn reopen_required_configure(&mut self, id: window::Id) -> Task<Message> {
+        let required = self
+            .configure
+            .as_ref()
+            .is_some_and(|configure| configure.required);
+        let draft = self
+            .configure
+            .as_ref()
+            .map(|configure| configure.draft.clone())
+            .unwrap_or_default();
+        let destination = self
+            .configure
+            .as_ref()
+            .and_then(|configure| configure.destination);
+        self.configure = None;
+        let place = self.return_to.remove(&id);
+        if required {
+            let (window, open) =
+                spawn_configure(draft, destination.or(self.destination), true);
+            self.configure = Some(window);
+            return open;
+        }
+        if let Some(place) = place {
+            self.restore_place(place);
+        }
+        Task::none()
+    }
+
+    fn save_configure(&mut self) -> Task<Message> {
+        let Some(configure) = self.configure.clone() else {
+            return Task::none();
+        };
+        let key = configure.draft.trim().to_string();
+        if key.is_empty() {
+            self.set_configure_error("Enter the API key");
+            return Task::none();
+        }
+        let Some(store) = configure.destination else {
+            self.set_configure_error("Choose where to save the API key");
+            return Task::none();
+        };
+        let home = match credential::home_dir() {
+            Ok(home) => home,
+            Err(err) => {
+                self.set_configure_error(err);
+                return Task::none();
+            }
+        };
+        let shell = credential::login_shell_name();
+        if let Err(err) = credential::save(&home, &shell, &key, store) {
+            self.set_configure_error(err);
+            return Task::none();
+        }
+        credential::export_process_key(&key);
+        self.api_key = key;
+        self.destination = Some(store);
+        let id = configure.id;
+        self.configure = None;
+        self.return_to.remove(&id);
+        let saved_to = match store {
+            credential::Store::Shell => "shell startup files",
+            credential::Store::File => "~/.config/rnadesk/conf.yaml",
+            credential::Store::Keyring => "the login keyring",
+        };
+        self.remember(format!("API key saved to {saved_to}"), false);
+        Task::batch([
+            window::close(id),
+            Task::perform(load_boot(), Message::Boot),
+        ])
+    }
+
+    fn set_configure_error(&mut self, err: impl Into<String>) {
+        if let Some(configure) = &mut self.configure {
+            configure.error = err.into();
+        }
+    }
+
     fn submit_prompt(&mut self, id: window::Id) -> Task<Message> {
         let Some(prompt) = self.popups.get(&id).cloned() else {
             return Task::none();
         };
         if let DeskAction::DeleteRecord { zone } = &prompt.action {
-            let record_id = match required_u32(prompt_val(&prompt, "id"), "id") {
+            let record_id = match required_u32(prompt_val(&prompt, "id"), "id")
+            {
                 Ok(record_id) => record_id,
                 Err(err) => {
                     self.fail_popup(id, err);
@@ -1048,6 +1320,7 @@ impl App {
                         name: record_id.to_string(),
                         zone: zone.clone(),
                     },
+                    focus: 0,
                 },
             );
             return Task::none();
@@ -1074,13 +1347,12 @@ impl App {
         }
     }
 
-    fn fetch<T, F, Fut>(
-        &self, load: F, wrap: fn(Result<T, String>) -> Message,
-    ) -> Task<Message>
+    fn fetch<T, F, Fut, W>(&self, load: F, wrap: W) -> Task<Message>
     where
         T: Send + 'static,
         F: FnOnce(Arc<NaClient>) -> Fut + Send + 'static,
         Fut: Future<Output = Result<T, String>> + Send + 'static,
+        W: Fn(Result<T, String>) -> Message + Send + 'static,
     {
         let Some(client) = self.client.clone() else {
             return Task::none();
@@ -1088,7 +1360,377 @@ impl App {
         Task::perform(load(client), wrap)
     }
 
+    /// Reload the list on the open tab. Servers, SSH keys, locations, DNS,
+    /// and account each use the same load function as the first visit.
+    /// The log, the open popup, and a field the user is typing in stay put.
+    fn refresh_visible_list(&mut self) -> Task<Message> {
+        if self.client.is_none() {
+            return Task::none();
+        }
+        match self.tab {
+            TabId::Servers if !self.servers_loading => {
+                self.servers_loading = true;
+                self.fetch(load_server_list, Message::ServerList)
+            }
+            TabId::SshKeys if !self.keys_loading => {
+                self.keys_loading = true;
+                self.fetch(load_keys, |result| Message::Keys(result, true))
+            }
+            TabId::Locations if !self.locations_loading => {
+                self.locations_loading = true;
+                self.fetch(load_locations, |result| {
+                    Message::Locations(result, true)
+                })
+            }
+            TabId::Dns if !self.zones_loading => {
+                self.zones_loading = true;
+                self.fetch(load_zones, |result| Message::Zones(result, true))
+            }
+            TabId::Account if !self.account_loading => {
+                self.account_loading = true;
+                self.fetch(load_account, |result| {
+                    Message::Account(result, true)
+                })
+            }
+            _ => Task::none(),
+        }
+    }
+
+    fn apply_keys(&mut self, result: Result<Vec<KeyRow>, String>, quiet: bool) {
+        match result {
+            Ok(rows) => {
+                let previous = self
+                    .key
+                    .and_then(|index| self.keys.get(index).map(|row| row.id));
+                let saved = saved_row_ids(
+                    &self.return_to,
+                    |place| place.key,
+                    |index| self.keys.get(index).map(|row| row.id),
+                );
+                self.keys = rows;
+                if quiet {
+                    self.key =
+                        resolve_index(&self.keys, previous, |row| row.id);
+                    write_saved_rows(
+                        &mut self.return_to,
+                        saved,
+                        &self.keys,
+                        |place| &mut place.key,
+                        |row| row.id,
+                    );
+                } else {
+                    self.key = self.keys.first().map(|_| 0);
+                    self.remember_quiet(loaded_line(
+                        "ssh keys",
+                        self.keys.len(),
+                    ));
+                }
+            }
+            Err(err) => self.note_list_error(err, quiet),
+        }
+    }
+
+    fn apply_locations(
+        &mut self, result: Result<Vec<LocRow>, String>, quiet: bool,
+    ) -> Task<Message> {
+        match result {
+            Ok(rows) => {
+                let previous = self.location.and_then(|index| {
+                    self.locations.get(index).map(|row| row.id)
+                });
+                let saved = saved_row_ids(
+                    &self.return_to,
+                    |place| place.location,
+                    |index| self.locations.get(index).map(|row| row.id),
+                );
+                self.locations = rows;
+                if quiet {
+                    self.location =
+                        resolve_index(&self.locations, previous, |row| row.id);
+                    write_saved_rows(
+                        &mut self.return_to,
+                        saved,
+                        &self.locations,
+                        |place| &mut place.location,
+                        |row| row.id,
+                    );
+                    let now = self.location.and_then(|index| {
+                        self.locations.get(index).map(|row| row.id)
+                    });
+                    if now != previous {
+                        self.location_detail = None;
+                        if let Some(index) = self.location {
+                            return self.update(Message::Location(index));
+                        }
+                    }
+                    return Task::none();
+                }
+                self.location = self.locations.first().map(|_| 0);
+                self.remember_quiet(loaded_line(
+                    "locations",
+                    self.locations.len(),
+                ));
+                if let Some(index) = self.location {
+                    return self.update(Message::Location(index));
+                }
+                Task::none()
+            }
+            Err(err) => {
+                self.note_list_error(err, quiet);
+                Task::none()
+            }
+        }
+    }
+
+    fn apply_zones(
+        &mut self, result: Result<Vec<ZoneListRow>, String>, quiet: bool,
+    ) -> Task<Message> {
+        match result {
+            Ok(rows) => {
+                let previous = self
+                    .zone
+                    .and_then(|index| self.zones.get(index).map(|row| row.id));
+                let saved = saved_row_ids(
+                    &self.return_to,
+                    |place| place.zone,
+                    |index| self.zones.get(index).map(|row| row.id),
+                );
+                self.zones = rows;
+                if quiet {
+                    self.zone =
+                        resolve_index(&self.zones, previous, |row| row.id);
+                    write_saved_rows(
+                        &mut self.return_to,
+                        saved,
+                        &self.zones,
+                        |place| &mut place.zone,
+                        |row| row.id,
+                    );
+                    let now = self.zone.and_then(|index| {
+                        self.zones.get(index).map(|row| row.id)
+                    });
+                    if now != previous {
+                        self.zone_detail = None;
+                        if let Some(index) = self.zone {
+                            return self.update(Message::Zone(index));
+                        }
+                    }
+                    return Task::none();
+                }
+                self.zone = self.zones.first().map(|_| 0);
+                self.remember_quiet(loaded_line("zones", self.zones.len()));
+                if let Some(index) = self.zone {
+                    return self.update(Message::Zone(index));
+                }
+                Task::none()
+            }
+            Err(err) => {
+                self.note_list_error(err, quiet);
+                Task::none()
+            }
+        }
+    }
+
+    fn apply_account(&mut self, result: Result<Detail, String>, quiet: bool) {
+        match result {
+            Ok(detail) => {
+                self.account = Some(detail);
+                if !quiet {
+                    self.remember_quiet("account loaded");
+                }
+            }
+            Err(err) => self.note_list_error(err, quiet),
+        }
+    }
+
+    /// Replace the server list and keep the selected mbpkgid. Jobs, addresses,
+    /// and bandwidth stay when that server is still there.
+    fn apply_server_rows(&mut self, rows: Vec<DeskServer>) -> Task<Message> {
+        let previous = self
+            .server
+            .and_then(|index| self.servers.get(index).map(|row| row.mbpkgid));
+        let saved = saved_row_ids(
+            &self.return_to,
+            |place| place.server,
+            |index| self.servers.get(index).map(|row| row.mbpkgid),
+        );
+        self.servers = rows;
+        self.server = resolve_index(&self.servers, previous, |row| row.mbpkgid);
+        write_saved_rows(
+            &mut self.return_to,
+            saved,
+            &self.servers,
+            |place| &mut place.server,
+            |row| row.mbpkgid,
+        );
+        let now = self
+            .server
+            .and_then(|index| self.servers.get(index).map(|row| row.mbpkgid));
+        if now != previous {
+            self.jobs.clear();
+            self.addresses.clear();
+            self.bandwidth.clear();
+            return self.load_selected_server();
+        }
+        Task::none()
+    }
+
+    fn note_list_error(&mut self, err: String, quiet: bool) {
+        if quiet {
+            let flat = err.split_whitespace().collect::<Vec<_>>().join(" ");
+            if self
+                .log
+                .last()
+                .is_some_and(|line| line.error && line.text == flat)
+            {
+                return;
+            }
+        }
+        self.remember(err, true);
+    }
+
+    fn focus_opened_popup(&self, id: window::Id) -> Task<Message> {
+        let paint = if self
+            .configure
+            .as_ref()
+            .is_some_and(|configure| configure.id == id)
+        {
+            self.focus_configure()
+        } else if self.popups.contains_key(&id) {
+            self.focus_prompt(id)
+        } else {
+            return Task::none();
+        };
+        // The new window has to own the keyboard or Tab stays on the main
+        // window. The caret is moved by `focus_input`, then painted.
+        Task::batch([window::gain_focus(id), paint])
+    }
+
+    fn field_focused(&mut self, id: window::Id, index: usize) -> Task<Message> {
+        if let Some(configure) = self.configure.as_mut() {
+            if configure.id == id {
+                configure.focus = index;
+                return if index == 0 {
+                    Task::none()
+                } else {
+                    // The click already left the text caret. Drop it so the
+                    // radio ring is the only focused control.
+                    blur_inputs()
+                };
+            }
+        }
+        if let Some(prompt) = self.popups.get_mut(&id) {
+            if index < prompt.fields.len() {
+                prompt.focus = index;
+            }
+        }
+        Task::none()
+    }
+
+    fn activate_focused(
+        &mut self, id: window::Id, open_menu: bool,
+    ) -> Task<Message> {
+        if let Some(configure) = self.configure.clone() {
+            if configure.id == id {
+                let store = match configure.focus {
+                    1 => Some(credential::Store::Shell),
+                    2 => Some(credential::Store::File),
+                    3 => Some(credential::Store::Keyring),
+                    _ => None,
+                };
+                return match store {
+                    Some(store) => self.update(Message::ConfigureStore(store)),
+                    None => Task::none(),
+                };
+            }
+        }
+        if !open_menu {
+            return Task::none();
+        }
+        let open = self.popups.get(&id).and_then(|prompt| {
+            let field = prompt.fields.get(prompt.focus)?;
+            match &field.kind {
+                FieldKind::Menu { open: false, .. } => Some(prompt.focus),
+                _ => None,
+            }
+        });
+        match open {
+            Some(index) => self.update(Message::ChoiceOpen(id, index)),
+            None => Task::none(),
+        }
+    }
+
+    fn cycle_popup_fields(
+        &mut self, id: window::Id, forward: bool,
+    ) -> Task<Message> {
+        if let Some(configure) = self.configure.as_mut() {
+            if configure.id == id {
+                configure.focus =
+                    next_focus(configure.focus, CONFIGURE_FIELDS, forward);
+                return self.focus_configure();
+            }
+        }
+        let Some(prompt) = self.popups.get_mut(&id) else {
+            return Task::none();
+        };
+        let len = prompt.fields.len();
+        if len == 0 {
+            return Task::none();
+        }
+        let next = next_focus(prompt.focus, len, forward);
+        // An open search box is the menu field, not an extra stop. Close it
+        // before the index moves so Tab leaves that field.
+        let mut closed_a_menu = false;
+        for field in &mut prompt.fields {
+            if let FieldKind::Menu { open, .. } = &mut field.kind {
+                if *open {
+                    closed_a_menu = true;
+                }
+                *open = false;
+            }
+        }
+        // One text field wraps onto itself. Focusing it again sends the
+        // caret to the end, so leave it when it is already the focused one.
+        if next == prompt.focus && !closed_a_menu {
+            return Task::none();
+        }
+        prompt.focus = next;
+        self.focus_prompt(id)
+    }
+
+    fn focus_configure(&self) -> Task<Message> {
+        let Some(configure) = &self.configure else {
+            return Task::none();
+        };
+        if configure.focus == 0 {
+            focus_input(configure_input_id())
+        } else {
+            blur_inputs()
+        }
+    }
+
+    fn focus_prompt(&self, id: window::Id) -> Task<Message> {
+        let Some(prompt) = self.popups.get(&id) else {
+            return Task::none();
+        };
+        let Some(field) = prompt.fields.get(prompt.focus) else {
+            return Task::none();
+        };
+        match &field.kind {
+            FieldKind::Text => focus_input(field_input_id(id, prompt.focus)),
+            FieldKind::Menu { open, .. } if *open => {
+                focus_input(choice_input_id(id, prompt.focus))
+            }
+            FieldKind::Menu { .. } => blur_inputs(),
+        }
+    }
+
     fn view(&self, window: window::Id) -> Element<'_, Message> {
+        if let Some(configure) = &self.configure {
+            if configure.id == window {
+                return configure_view(configure);
+            }
+        }
         if window != self.main {
             return match self.popups.get(&window) {
                 Some(prompt) => popup_view(window, prompt),
@@ -1112,7 +1754,8 @@ impl App {
         } else {
             (self.banner.clone(), self.banner_error)
         };
-        let mut page = column![header_bar(self.tab), horizontal_rule(1)].spacing(0);
+        let mut page =
+            column![header_bar(self.tab), horizontal_rule(1)].spacing(0);
         if let Some(commands) = command_strip(self.tab, self.window_width) {
             page = page.push(commands).push(horizontal_rule(1));
         }
@@ -1177,10 +1820,7 @@ impl App {
         let mut list = column![].spacing(0);
         for (index, key) in self.keys.iter().enumerate() {
             list = list.push(record(
-                vec![
-                    (key.name.clone(), name_w),
-                    (key.id.to_string(), id_w),
-                ],
+                vec![(key.name.clone(), name_w), (key.id.to_string(), id_w)],
                 self.key == Some(index),
                 Message::Key(index),
             ));
@@ -1188,7 +1828,8 @@ impl App {
         if self.keys.is_empty() {
             list = list.push(placeholder("none"));
         }
-        let detail = if let Some(key) = self.key.and_then(|index| self.keys.get(index))
+        let detail = if let Some(key) =
+            self.key.and_then(|index| self.keys.get(index))
         {
             column![
                 title_block(&key.name, &format!("ssh key {}", key.id)),
@@ -1236,7 +1877,10 @@ impl App {
                     .and_then(|index| self.locations.get(index))
                     .map(|row| {
                         column![
-                            title_block(&row.name, &format!("location {}", row.id)),
+                            title_block(
+                                &row.name,
+                                &format!("location {}", row.id)
+                            ),
                             field("id", &row.id.to_string()),
                             field("name", &row.name),
                             field("iata", &row.iata),
@@ -1250,11 +1894,7 @@ impl App {
         split_panes(
             &self.panes,
             side_list(
-                &[
-                    ("id", id_w),
-                    ("name", name_w),
-                    ("continent", continent_w),
-                ],
+                &[("id", id_w), ("name", name_w), ("continent", continent_w)],
                 list,
             ),
             detail,
@@ -1315,9 +1955,7 @@ impl App {
             .as_ref()
             .map(|detail| detail_column(detail).into())
             .unwrap_or_else(|| title_block("Account", "account"));
-        pane_scroll(detail)
-            .style(canvas_style)
-            .into()
+        pane_scroll(detail).style(canvas_style).into()
     }
 
     fn logs_view(&self) -> Element<'_, Message> {
@@ -1380,7 +2018,9 @@ fn command_strip(tab: TabId, width: f32) -> Option<Element<'static, Message>> {
     )
 }
 
-fn wrap_commands(labels: &[&'static str], width: f32) -> Element<'static, Message> {
+fn wrap_commands(
+    labels: &[&'static str], width: f32,
+) -> Element<'static, Message> {
     let room = (width - 32.0).max(160.0);
     let mut lines: Vec<Vec<&'static str>> = vec![Vec::new()];
     let mut used = 0.0;
@@ -1393,13 +2033,9 @@ fn wrap_commands(labels: &[&'static str], width: f32) -> Element<'static, Messag
         lines.last_mut().unwrap().push(*label);
         used += button_width + 8.0;
     }
-    column(
-        lines.into_iter().map(|line| {
-            row(line.into_iter().map(command_button))
-                .spacing(8)
-                .into()
-        }),
-    )
+    column(lines.into_iter().map(|line| {
+        row(line.into_iter().map(command_button)).spacing(8).into()
+    }))
     .spacing(6)
     .into()
 }
@@ -1409,10 +2045,7 @@ fn server_detail(server: &DeskServer) -> Element<'_, Message> {
         title_block(&server.fqdn, &format!("server {}", server.mbpkgid)),
         field("fqdn", &server.fqdn),
         field("mbpkgid", &server.mbpkgid.to_string()),
-        field(
-            "kind",
-            &format!("{}  {}", server.kind, server.kind_command),
-        ),
+        field("kind", &format!("{}  {}", server.kind, server.kind_command),),
         field("state", &server.state),
         field("status", &server.status),
         field("ip", &server.ip),
@@ -1455,9 +2088,7 @@ fn operating_system(name: &str, id: Option<u32>) -> String {
 
 fn field(label: &str, value: &str) -> Element<'static, Message> {
     row![
-        detail_label(label)
-            .width(Length::Fixed(168.0))
-            .style(hint),
+        detail_label(label).width(Length::Fixed(168.0)).style(hint),
         detail_value(value).width(Length::Fill),
     ]
     .spacing(24)
@@ -1467,7 +2098,8 @@ fn field(label: &str, value: &str) -> Element<'static, Message> {
 }
 
 fn detail_column(detail: &Detail) -> iced::widget::Column<'_, Message> {
-    let mut lines = column![title_block(&detail.title, &detail.subtitle)].spacing(10);
+    let mut lines =
+        column![title_block(&detail.title, &detail.subtitle)].spacing(10);
     for (label, value) in &detail.fields {
         lines = lines.push(field(label, value));
     }
@@ -1479,12 +2111,12 @@ fn detail_column(detail: &Detail) -> iced::widget::Column<'_, Message> {
                     .font(detail_emphasis())
                     .style(section_label),
             )
-                .padding(iced::Padding {
-                    top: 16.0,
-                    right: 0.0,
-                    bottom: 6.0,
-                    left: 0.0,
-                }),
+            .padding(iced::Padding {
+                top: 16.0,
+                right: 0.0,
+                bottom: 6.0,
+                left: 0.0,
+            }),
         );
         for row in rows {
             lines = lines.push(value_row(row));
@@ -1511,12 +2143,45 @@ fn api_host(url: &str) -> String {
 }
 
 async fn connect() -> Result<(Arc<NaClient>, String), String> {
-    let settings = Settings::new().map_err(|err| err.to_string())?;
-    let host = api_host(&settings.api_url);
-    let client = NaClient::new(settings.api_key, settings.api_url)
+    let loaded = credential::resolve();
+    let api_key = loaded.api_key.ok_or_else(|| {
+        "API_KEY is not set. Enter the API key in Configure.".to_string()
+    })?;
+    if std::env::var("API_ADDRESS")
+        .ok()
+        .is_some_and(|address| address.is_empty())
+    {
+        return Err("API_ADDRESS is set but empty".to_string());
+    }
+    let host = api_host(&loaded.api_url);
+    let client = NaClient::new(api_key, loaded.api_url)
         .await
         .map_err(|err| err.to_string())?;
     Ok((Arc::new(client), host))
+}
+
+/// Virtual and dedicated servers, same rows as the first paint in `load_boot`.
+/// Both lists have to succeed so a transient failure does not hide a VM.
+async fn load_server_list(
+    client: Arc<NaClient>,
+) -> Result<Vec<DeskServer>, String> {
+    let (virtuals, metals, images) = tokio::join!(
+        Server::list(&client),
+        MetalServer::list(&client),
+        Image::list(&client),
+    );
+    let images = images.unwrap_or_default();
+    let virtuals = virtuals.map_err(|err| err.to_string())?;
+    let metals = metals.map_err(|err| err.to_string())?;
+    let mut servers = Vec::new();
+    servers.extend(
+        virtuals
+            .into_iter()
+            .map(|server| virtual_row(server, &images)),
+    );
+    servers.extend(metals.into_iter().filter_map(metal_row));
+    servers.sort_by_key(|server| server.mbpkgid);
+    Ok(servers)
 }
 
 async fn load_boot() -> Result<Boot, String> {
@@ -1529,7 +2194,9 @@ async fn load_boot() -> Result<Boot, String> {
     let images = images.unwrap_or_default();
     let mut servers = Vec::new();
     if let Ok(rows) = virtuals {
-        servers.extend(rows.into_iter().map(|server| virtual_row(server, &images)));
+        servers.extend(
+            rows.into_iter().map(|server| virtual_row(server, &images)),
+        );
     }
     if let Ok(rows) = metals {
         servers.extend(rows.into_iter().filter_map(metal_row));
@@ -1639,12 +2306,24 @@ async fn load_server_panes(
     let mut addresses = Vec::new();
     if let Ok(rows) = v4 {
         addresses.extend(rows.iter().map(|row| {
-            address_line("ipv4", &row.ip, &row.netmask, &row.gateway, &row.reverse)
+            address_line(
+                "ipv4",
+                &row.ip,
+                &row.netmask,
+                &row.gateway,
+                &row.reverse,
+            )
         }));
     }
     if let Ok(rows) = v6 {
         addresses.extend(rows.iter().map(|row| {
-            address_line("ipv6", &row.ip, &row.netmask, &row.gateway, &row.reverse)
+            address_line(
+                "ipv6",
+                &row.ip,
+                &row.netmask,
+                &row.gateway,
+                &row.reverse,
+            )
         }));
     }
     let mut bandwidth = bandwidth.unwrap_or_default();
@@ -1707,7 +2386,9 @@ async fn load_locations(client: Arc<NaClient>) -> Result<Vec<LocRow>, String> {
     Ok(rows)
 }
 
-async fn load_location(client: Arc<NaClient>, id: u32) -> Result<Detail, String> {
+async fn load_location(
+    client: Arc<NaClient>, id: u32,
+) -> Result<Detail, String> {
     let (location, sizes) =
         tokio::join!(Location::get(&client, id), Sizes::list(&client, id));
     let location = location.map_err(|err| err.to_string())?;
@@ -1733,7 +2414,10 @@ async fn load_location(client: Arc<NaClient>, id: u32) -> Result<Detail, String>
                 .into_iter()
                 .take(8)
                 .map(|status| {
-                    format!("{}  {}", status.status_name, status.container_status)
+                    format!(
+                        "{}  {}",
+                        status.status_name, status.container_status
+                    )
                 })
                 .collect(),
         ));
@@ -1743,7 +2427,12 @@ async fn load_location(client: Arc<NaClient>, id: u32) -> Result<Detail, String>
             "sizes".into(),
             rows.into_iter()
                 .take(8)
-                .map(|size| format!("{}  ram {}  disk {}", size.plan, size.ram, size.disk))
+                .map(|size| {
+                    format!(
+                        "{}  ram {}  disk {}",
+                        size.plan, size.ram, size.disk
+                    )
+                })
                 .collect(),
         ),
         Err(err) => ("sizes".into(), vec![err.to_string()]),
@@ -1772,7 +2461,9 @@ async fn load_zones(client: Arc<NaClient>) -> Result<Vec<ZoneListRow>, String> {
 }
 
 async fn load_zone(client: Arc<NaClient>, id: u32) -> Result<Detail, String> {
-    let zone = Zone::get(&client, id).await.map_err(|err| err.to_string())?;
+    let zone = Zone::get(&client, id)
+        .await
+        .map_err(|err| err.to_string())?;
     let mut fields = vec![
         ("id".into(), zone.id.to_string()),
         ("name".into(), zone.name.clone()),
@@ -1787,7 +2478,8 @@ async fn load_zone(client: Arc<NaClient>, id: u32) -> Result<Detail, String> {
         fields.push(("serial".into(), soa.serial.clone()));
     }
     let mut sections = Vec::new();
-    if let Some(records) = zone.records.as_ref().filter(|rows| !rows.is_empty()) {
+    if let Some(records) = zone.records.as_ref().filter(|rows| !rows.is_empty())
+    {
         sections.push(("records".into(), record_lines(records)));
     }
     if let Some(ns) = zone.ns.as_ref().filter(|rows| !rows.is_empty()) {
@@ -1851,7 +2543,9 @@ async fn load_account(client: Arc<NaClient>) -> Result<Detail, String> {
                 "invoices".into(),
                 rows.into_iter()
                     .take(8)
-                    .map(|invoice| format!("{}  {}", invoice.id, invoice.status))
+                    .map(|invoice| {
+                        format!("{}  {}", invoice.id, invoice.status)
+                    })
                     .collect(),
             ),
             Err(err) => ("invoices".into(), vec![err.to_string()]),
@@ -1895,11 +2589,12 @@ fn scheme_stream() -> impl Stream<Item = Message> {
         std::thread::spawn(move || watch_theme(tx));
         let mut rx = Some(rx);
         while let Some(receiver) = rx.take() {
-            let joined = tokio::task::spawn_blocking(move || match receiver.recv() {
-                Ok(theme) => Some((theme, receiver)),
-                Err(_) => None,
-            })
-            .await;
+            let joined =
+                tokio::task::spawn_blocking(move || match receiver.recv() {
+                    Ok(theme) => Some((theme, receiver)),
+                    Err(_) => None,
+                })
+                .await;
             let Ok(Some((theme, receiver))) = joined else {
                 break;
             };
@@ -1944,10 +2639,20 @@ fn header_bar(selected: TabId) -> Element<'static, Message> {
         segment(tab.label(), tab == selected, Message::Tab(tab), false)
     }))
     .spacing(1);
+    let configure = button(text("Configure").size(14))
+        .padding([6.0, 14.0])
+        .on_press(Message::Configure)
+        .style(|theme, status| segment_style(theme, status, false));
     container(
-        row![text("rnadesk").size(16).font(emphasis()), tabs]
-            .spacing(18)
-            .align_y(alignment::Vertical::Center),
+        row![
+            text("rnadesk").size(16).font(emphasis()),
+            tabs,
+            horizontal_space(),
+            configure
+        ]
+        .spacing(18)
+        .align_y(alignment::Vertical::Center)
+        .width(Length::Fill),
     )
     .padding([10, 16])
     .width(Length::Fill)
@@ -1956,7 +2661,9 @@ fn header_bar(selected: TabId) -> Element<'static, Message> {
 }
 
 fn status_bar(status: String, error: bool) -> Element<'static, Message> {
-    let line = text(status).size(13).style(if error { alarm } else { hint });
+    let line = text(status)
+        .size(13)
+        .style(if error { alarm } else { hint });
     container(line)
         .padding([7, 16])
         .width(Length::Fill)
@@ -2073,7 +2780,9 @@ fn side_list<'a>(
                 .width(Length::Fill)
                 .height(Length::Fill)
                 .direction(iced::widget::scrollable::Direction::Vertical(
-                    iced::widget::scrollable::Scrollbar::new().width(10).scroller_width(10),
+                    iced::widget::scrollable::Scrollbar::new()
+                        .width(10)
+                        .scroller_width(10),
                 )),
         ]
         .spacing(0)
@@ -2090,9 +2799,9 @@ fn record(
     parts: Vec<(String, Length)>, selected: bool, on_press: Message,
 ) -> Element<'static, Message> {
     button(
-        row(parts.into_iter().map(|(value, width)| {
-            text(value).size(13).width(width).into()
-        }))
+        row(parts
+            .into_iter()
+            .map(|(value, width)| text(value).size(13).width(width).into()))
         .spacing(10)
         .align_y(alignment::Vertical::Center),
     )
@@ -2146,13 +2855,14 @@ fn pane_switch(app: &App) -> Element<'_, Message> {
 }
 
 fn value_row(line: &str) -> Element<'static, Message> {
-    let cells: Vec<&str> = line.split("  ").filter(|cell| !cell.is_empty()).collect();
+    let cells: Vec<&str> =
+        line.split("  ").filter(|cell| !cell.is_empty()).collect();
     if cells.len() < 2 {
         return detail_value(line).into();
     }
-    row(cells.into_iter().map(|cell| {
-        detail_value(cell).width(Length::Fill).into()
-    }))
+    row(cells
+        .into_iter()
+        .map(|cell| detail_value(cell).width(Length::Fill).into()))
     .spacing(20)
     .padding([6.0, 0.0])
     .align_y(alignment::Vertical::Center)
@@ -2195,8 +2905,12 @@ fn segment_style(
         palette.primary.strong
     } else {
         match status {
-            ButtonStatus::Hovered | ButtonStatus::Pressed => palette.background.strong,
-            ButtonStatus::Active | ButtonStatus::Disabled => palette.background.base,
+            ButtonStatus::Hovered | ButtonStatus::Pressed => {
+                palette.background.strong
+            }
+            ButtonStatus::Active | ButtonStatus::Disabled => {
+                palette.background.base
+            }
         }
     };
     button_style::Style {
@@ -2214,7 +2928,9 @@ fn segment_style(
 fn toolbar_style(theme: &Theme, status: ButtonStatus) -> button_style::Style {
     let palette = theme.extended_palette();
     let pair = match status {
-        ButtonStatus::Hovered | ButtonStatus::Pressed => palette.secondary.strong,
+        ButtonStatus::Hovered | ButtonStatus::Pressed => {
+            palette.secondary.strong
+        }
         ButtonStatus::Active | ButtonStatus::Disabled => palette.secondary.base,
     };
     button_style::Style {
@@ -2229,7 +2945,9 @@ fn toolbar_style(theme: &Theme, status: ButtonStatus) -> button_style::Style {
     }
 }
 
-fn row_style(theme: &Theme, status: ButtonStatus, selected: bool) -> button_style::Style {
+fn row_style(
+    theme: &Theme, status: ButtonStatus, selected: bool,
+) -> button_style::Style {
     let palette = theme.extended_palette();
     if selected {
         return button_style::Style {
@@ -2352,7 +3070,9 @@ fn detail_frame<'a>(
         .width(Length::Fill)
         .height(Length::Fill)
         .direction(iced::widget::scrollable::Direction::Vertical(
-            iced::widget::scrollable::Scrollbar::new().width(10).scroller_width(10),
+            iced::widget::scrollable::Scrollbar::new()
+                .width(10)
+                .scroller_width(10),
         )),
     )
     .width(Length::Fill)
@@ -2435,6 +3155,10 @@ fn gsettings(schema: &str, key: &str) -> Option<String> {
     Some(text.trim().trim_matches('\'').to_string())
 }
 
+/// How often the open list is fetched again. A created or deleted VM shows
+/// up on the next pass, within about 30 seconds. The first tick waits, so
+/// boot's own load is not repeated immediately.
+const LIST_REFRESH: std::time::Duration = std::time::Duration::from_secs(10);
 
 fn escape_event(
     event: event::Event, _status: event::Status, window: window::Id,
@@ -2448,15 +3172,72 @@ fn escape_event(
     }
 }
 
-fn window_width_event(
+/// Tab and Shift+Tab walk the fields of the popup that received the key.
+/// Escape is left for `escape_event`. Ctrl, Alt, and Super are left alone.
+fn tab_event(
+    event: event::Event, _status: event::Status, window: window::Id,
+) -> Option<Message> {
+    let event::Event::Keyboard(iced::keyboard::Event::KeyPressed {
+        key,
+        physical_key,
+        modifiers,
+        text,
+        ..
+    }) = event
+    else {
+        return None;
+    };
+    if modifiers.control() || modifiers.alt() || modifiers.logo() {
+        return None;
+    }
+    if is_tab_key(&key, physical_key, text.as_deref()) {
+        return Some(Message::CycleFields {
+            window,
+            forward: !modifiers.shift(),
+        });
+    }
+    let space = matches!(
+        key.as_ref(),
+        iced::keyboard::Key::Named(iced::keyboard::key::Named::Space)
+            | iced::keyboard::Key::Character(" ")
+    );
+    let enter = matches!(
+        key.as_ref(),
+        iced::keyboard::Key::Named(iced::keyboard::key::Named::Enter)
+    );
+    if space || enter {
+        return Some(Message::FormActivate {
+            window,
+            open_menu: space,
+        });
+    }
+    None
+}
+
+/// Tab, including platforms that report it as a character or only as a
+/// physical key. Shift+Tab is the same key with the shift modifier.
+fn is_tab_key(
+    key: &iced::keyboard::Key, physical: iced::keyboard::key::Physical,
+    text: Option<&str>,
+) -> bool {
+    physical == iced::keyboard::key::Code::Tab
+        || matches!(
+            key.as_ref(),
+            iced::keyboard::Key::Named(iced::keyboard::key::Named::Tab)
+        )
+        || matches!(key.as_ref(), iced::keyboard::Key::Character("\t"))
+        || text == Some("\t")
+}
+
+fn window_sized_event(
     event: event::Event, _status: event::Status, window: window::Id,
 ) -> Option<Message> {
     match event {
         event::Event::Window(window::Event::Resized(size)) => {
-            Some(Message::WindowWidth(window, size.width))
+            Some(Message::WindowSized(window, size))
         }
         event::Event::Window(window::Event::Opened { size, .. }) => {
-            Some(Message::WindowWidth(window, size.width))
+            Some(Message::WindowSized(window, size))
         }
         _ => None,
     }
@@ -2472,6 +3253,160 @@ fn main_window() -> window::Settings {
     }
 }
 
+/// API key, then the three save destinations, in the order they are drawn.
+const CONFIGURE_FIELDS: usize = 4;
+
+const CONFIGURE_MIN_WIDTH: f32 = 720.0;
+const CONFIGURE_HEIGHT: f32 = 520.0;
+const CONFIGURE_MIN_HEIGHT: f32 = 400.0;
+
+/// Width for the Configure window.
+///
+/// An empty or short key stays at [`CONFIGURE_MIN_WIDTH`], which fits the
+/// label and the buttons. A longer key grows by one 16px font unit per
+/// character, plus the form padding, the field padding, and 48px of room
+/// past the last character. The window is not shrink-wrapped to the text.
+fn configure_width(key: &str) -> f32 {
+    let glyphs = key.chars().count() as f32;
+    let form_padding = 32.0;
+    let field_padding = 16.0;
+    let room_past_last = 48.0;
+    (glyphs * 16.0 + form_padding + field_padding + room_past_last)
+        .max(CONFIGURE_MIN_WIDTH)
+}
+
+fn configure_size(key: &str, height: f32) -> iced::Size {
+    iced::Size::new(configure_width(key), height.max(CONFIGURE_MIN_HEIGHT))
+}
+
+fn configure_window(draft: &str) -> window::Settings {
+    window::Settings {
+        size: configure_size(draft, CONFIGURE_HEIGHT),
+        position: window::Position::Centered,
+        min_size: Some(iced::Size::new(
+            CONFIGURE_MIN_WIDTH,
+            CONFIGURE_MIN_HEIGHT,
+        )),
+        resizable: true,
+        // A required prompt stays up. Optional Configure closes from Cancel.
+        exit_on_close_request: false,
+        ..window::Settings::default()
+    }
+}
+
+fn configure_input_id() -> iced::widget::text_input::Id {
+    iced::widget::text_input::Id::new("configure-api-key")
+}
+
+fn spawn_configure(
+    draft: String, destination: Option<credential::Store>, required: bool,
+) -> (ConfigureWindow, Task<Message>) {
+    let (id, open) = window::open(configure_window(&draft));
+    let window = ConfigureWindow {
+        id,
+        draft,
+        destination,
+        error: String::new(),
+        required,
+        height: CONFIGURE_HEIGHT,
+        focus: 0,
+    };
+    // Focus runs from PopupOpened, after this window's widgets exist.
+    // Focusing here races the open and the operation finds nothing.
+    (window, open.map(Message::PopupOpened))
+}
+
+fn configure_view(configure: &ConfigureWindow) -> Element<'_, Message> {
+    let mut form = column![
+        text("Configure").size(18).font(emphasis()),
+        text(format!(
+            "Enter the API key. rnacli and rnatui read this value from the {} environment variable.",
+            credential::ENV_VAR
+        ))
+        .size(13)
+        .style(hint)
+        .width(Length::Fill),
+    ]
+    .spacing(8)
+    .width(Length::Fill);
+    if configure.required {
+        form = form.push(
+            text(
+                "This window stays open until you enter that API key and choose where to save it.",
+            )
+            .size(13)
+            .style(hint)
+            .width(Length::Fill),
+        );
+    }
+    form = form
+        .push(text(credential::ENV_VAR).size(13).style(hint))
+        .push(field_anchor(
+            configure.id,
+            0,
+            text_input("API key", &configure.draft)
+                .id(configure_input_id())
+                .on_input(|value| Message::ConfigureDraft(DraftKey(value)))
+                .on_submit(Message::ConfigureSave)
+                .padding(8)
+                .size(16)
+                .width(Length::Fill),
+        ))
+        .push(text("Save the API key to").size(13).style(hint))
+        .push(configure_choice(
+            configure,
+            1,
+            "Shell startup files this account uses, so rnacli and rnatui see it",
+            credential::Store::Shell,
+        ))
+        .push(configure_choice(
+            configure,
+            2,
+            "Config file ~/.config/rnadesk/conf.yaml",
+            credential::Store::File,
+        ))
+        .push(configure_choice(
+            configure,
+            3,
+            "Login keyring, unlocked at login, not written in a file",
+            credential::Store::Keyring,
+        ));
+    if !configure.error.is_empty() {
+        form = form.push(text(configure.error.clone()).size(13).style(alarm));
+    }
+    let mut buttons = row![
+        button(text("Save").size(13))
+            .padding([6.0, 12.0])
+            .on_press(Message::ConfigureSave)
+            .style(button_style::primary),
+    ]
+    .spacing(8);
+    if !configure.required {
+        buttons = buttons.push(
+            button(text("Cancel").size(13))
+                .padding([6.0, 12.0])
+                .on_press(Message::DismissPopup(configure.id))
+                .style(button_style::secondary),
+        );
+    }
+    form = form.push(buttons);
+    container(
+        scrollable(container(form).padding(16).width(Length::Fill))
+            .width(Length::Fill)
+            .height(Length::Fill)
+            .direction(iced::widget::scrollable::Direction::Vertical(
+                iced::widget::scrollable::Scrollbar::new()
+                    .width(10)
+                    .scroller_width(10),
+            )),
+    )
+    .id(form_container_id(configure.id))
+    .width(Length::Fill)
+    .height(Length::Fill)
+    .style(window_style)
+    .into()
+}
+
 fn popup_window(fields: usize) -> window::Settings {
     let height = (200.0 + fields as f32 * 72.0).clamp(220.0, 680.0);
     window::Settings {
@@ -2482,6 +3417,21 @@ fn popup_window(fields: usize) -> window::Settings {
         exit_on_close_request: true,
         ..window::Settings::default()
     }
+}
+
+/// Configure window. `draft` is the credential being edited.
+#[derive(Clone)]
+struct ConfigureWindow {
+    id: window::Id,
+    draft: String,
+    destination: Option<credential::Store>,
+    error: String,
+    /// First launch, or a later launch that still has no key.
+    required: bool,
+    /// Kept across keystrokes so a resize does not snap the height.
+    height: f32,
+    /// 0 is the API key. 1, 2, and 3 are the save destinations.
+    focus: usize,
 }
 
 /// Main-window navigation captured when a popup opens.
@@ -2505,6 +3455,8 @@ struct DeskPrompt {
     fields: Vec<PromptField>,
     error: String,
     action: DeskAction,
+    /// Index into `fields`. Tab and Shift+Tab move this.
+    focus: usize,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -2560,18 +3512,47 @@ enum DeskAction {
         is_virtual: bool,
     },
     CreateServer,
-    Rebuild { mbpkgid: u32, fqdn: String },
-    DeleteServer { mbpkgid: u32, fqdn: String },
-    CancelServer { mbpkgid: u32, fqdn: String },
+    Rebuild {
+        mbpkgid: u32,
+        fqdn: String,
+    },
+    DeleteServer {
+        mbpkgid: u32,
+        fqdn: String,
+    },
+    CancelServer {
+        mbpkgid: u32,
+        fqdn: String,
+    },
     NewKey,
-    UpdateKey { id: u32 },
-    DeleteKey { id: u32, name: String },
+    UpdateKey {
+        id: u32,
+    },
+    DeleteKey {
+        id: u32,
+        name: String,
+    },
     CreateZone,
-    DeleteZone { id: u32, name: String },
-    CreateRecord { domain_id: i64, zone: String },
-    UpdateRecord { domain_id: i64, zone: String },
-    DeleteRecord { zone: String },
-    ConfirmDeleteRecord { id: u32, name: String, zone: String },
+    DeleteZone {
+        id: u32,
+        name: String,
+    },
+    CreateRecord {
+        domain_id: i64,
+        zone: String,
+    },
+    UpdateRecord {
+        domain_id: i64,
+        zone: String,
+    },
+    DeleteRecord {
+        zone: String,
+    },
+    ConfirmDeleteRecord {
+        id: u32,
+        name: String,
+        zone: String,
+    },
 }
 
 fn prompt_field(label: &str, value: &str) -> PromptField {
@@ -2582,7 +3563,9 @@ fn prompt_field(label: &str, value: &str) -> PromptField {
     }
 }
 
-fn menu_field(label: &str, options: Vec<Choice>, free_text: bool) -> PromptField {
+fn menu_field(
+    label: &str, options: Vec<Choice>, free_text: bool,
+) -> PromptField {
     menu_field_at(label, options, free_text, true)
 }
 
@@ -2622,6 +3605,7 @@ fn build_server_prompt(
         ],
         error: String::new(),
         action,
+        focus: 0,
     }
 }
 
@@ -2660,6 +3644,7 @@ fn record_prompt(
         fields,
         error: String::new(),
         action,
+        focus: 0,
     }
 }
 
@@ -2670,24 +3655,24 @@ fn build_prompt(
     DeskPrompt {
         title: title.into(),
         submit,
-        fields: labels
-            .iter()
-            .map(|label| prompt_field(label, ""))
-            .collect(),
+        fields: labels.iter().map(|label| prompt_field(label, "")).collect(),
         error: String::new(),
         action,
+        focus: 0,
     }
 }
 
 fn popup_view(id: window::Id, prompt: &DeskPrompt) -> Element<'_, Message> {
     let mut form =
-        column![text(prompt.title.clone()).size(18).font(emphasis())].spacing(8);
+        column![text(prompt.title.clone()).size(18).font(emphasis())]
+            .spacing(8);
     if !prompt.error.is_empty() {
         form = form.push(text(prompt.error.clone()).size(13).style(alarm));
     }
     for (index, field) in prompt.fields.iter().enumerate() {
         form = form.push(text(field.label.clone()).size(13).style(hint));
-        if matches!(prompt.action, DeskAction::NewKey) && field.label == "public key"
+        if matches!(prompt.action, DeskAction::NewKey)
+            && field.label == "public key"
         {
             form = form.push(
                 button(text("Choose key file").size(13))
@@ -2696,7 +3681,11 @@ fn popup_view(id: window::Id, prompt: &DeskPrompt) -> Element<'_, Message> {
                     .style(button_style::secondary),
             );
         }
-        form = form.push(field_control(id, index, field));
+        form = form.push(field_anchor(
+            id,
+            index,
+            field_control(id, index, field, prompt.focus == index),
+        ));
     }
     form = form.push(
         row![
@@ -2712,17 +3701,16 @@ fn popup_view(id: window::Id, prompt: &DeskPrompt) -> Element<'_, Message> {
         .spacing(8),
     );
     container(
-        scrollable(
-            container(form).padding(16).width(Length::Fill),
-        )
-        .width(Length::Fill)
-        .height(Length::Fill)
-        .direction(iced::widget::scrollable::Direction::Vertical(
-            iced::widget::scrollable::Scrollbar::new()
-                .width(10)
-                .scroller_width(10),
-        )),
+        scrollable(container(form).padding(16).width(Length::Fill))
+            .width(Length::Fill)
+            .height(Length::Fill)
+            .direction(iced::widget::scrollable::Direction::Vertical(
+                iced::widget::scrollable::Scrollbar::new()
+                    .width(10)
+                    .scroller_width(10),
+            )),
     )
+    .id(form_container_id(id))
     .width(Length::Fill)
     .height(Length::Fill)
     .style(window_style)
@@ -2730,7 +3718,7 @@ fn popup_view(id: window::Id, prompt: &DeskPrompt) -> Element<'_, Message> {
 }
 
 fn field_control(
-    id: window::Id, index: usize, field: &PromptField,
+    id: window::Id, index: usize, field: &PromptField, focused: bool,
 ) -> Element<'_, Message> {
     let FieldKind::Menu {
         options,
@@ -2741,6 +3729,7 @@ fn field_control(
     } = &field.kind
     else {
         return text_input(&field.label, &field.value)
+            .id(field_input_id(id, index))
             .on_input(move |value| Message::PromptInput(id, index, value))
             .on_submit(Message::PromptSubmit(id))
             .padding(8)
@@ -2748,11 +3737,16 @@ fn field_control(
             .into();
     };
     if !*open {
-        return button(text(format!("{}  v", menu_caption(field))).size(13))
+        let style = if focused {
+            choice_button_focused
+        } else {
+            choice_button
+        };
+        return button(text(menu_caption(field)).size(13))
             .on_press(Message::ChoiceOpen(id, index))
             .padding(8)
             .width(Length::Fill)
-            .style(choice_button)
+            .style(style)
             .into();
     }
     let rows = menu_rows(id, index, options, query, *loaded);
@@ -2775,6 +3769,173 @@ fn choice_input_id(
     id: window::Id, index: usize,
 ) -> iced::widget::text_input::Id {
     iced::widget::text_input::Id::new(format!("choice-{id}-{index}"))
+}
+
+fn field_input_id(
+    id: window::Id, index: usize,
+) -> iced::widget::text_input::Id {
+    iced::widget::text_input::Id::new(format!("field-{id}-{index}"))
+}
+
+fn form_container_id(id: window::Id) -> container::Id {
+    container::Id::new(format!("form-{id}"))
+}
+
+/// Next or previous field. The ends wrap. An empty form stays at 0.
+fn next_focus(index: usize, len: usize, forward: bool) -> usize {
+    if len == 0 {
+        return 0;
+    }
+    let index = index % len;
+    if forward {
+        (index + 1) % len
+    } else if index == 0 {
+        len - 1
+    } else {
+        index - 1
+    }
+}
+
+/// Focus one text input and unfocus every other one, then paint.
+///
+/// `text_input::focus` is an effect: it changes widget state and produces
+/// nothing, and iced 0.13 does not redraw after a widget operation. The
+/// caret stays where it was until some later mouse event. This operation
+/// finishes with a value so [`Message::FocusPainted`] can run after the
+/// state change and the window is drawn again.
+fn focus_input(id: text_input::Id) -> Task<Message> {
+    iced::advanced::widget::operate(FocusText {
+        target: iced::advanced::widget::Id::from(id),
+    })
+    .map(|_| Message::FocusPainted)
+}
+
+/// Unfocus every text input. Used when Tab lands on a menu or a radio,
+/// which are not `text_input` widgets. Also paints, for the same reason
+/// as [`focus_input`].
+fn blur_inputs() -> Task<Message> {
+    iced::advanced::widget::operate(BlurText).map(|_| Message::FocusPainted)
+}
+
+struct FocusText {
+    target: iced::advanced::widget::Id,
+}
+
+impl Operation<()> for FocusText {
+    fn container(
+        &mut self, _id: Option<&iced::advanced::widget::Id>,
+        _bounds: Rectangle,
+        operate_on_children: &mut dyn FnMut(&mut dyn Operation<()>),
+    ) {
+        operate_on_children(self);
+    }
+
+    fn focusable(
+        &mut self, state: &mut dyn Focusable,
+        id: Option<&iced::advanced::widget::Id>,
+    ) {
+        match id {
+            Some(id) if id == &self.target => state.focus(),
+            _ => state.unfocus(),
+        }
+    }
+
+    fn finish(&self) -> Outcome<()> {
+        Outcome::Some(())
+    }
+}
+
+struct BlurText;
+
+impl Operation<()> for BlurText {
+    fn container(
+        &mut self, _id: Option<&iced::advanced::widget::Id>,
+        _bounds: Rectangle,
+        operate_on_children: &mut dyn FnMut(&mut dyn Operation<()>),
+    ) {
+        operate_on_children(self);
+    }
+
+    fn focusable(
+        &mut self, state: &mut dyn Focusable,
+        _id: Option<&iced::advanced::widget::Id>,
+    ) {
+        state.unfocus();
+    }
+
+    fn finish(&self) -> Outcome<()> {
+        Outcome::Some(())
+    }
+}
+
+fn configure_choice<'a>(
+    configure: &'a ConfigureWindow, index: usize, label: &'a str,
+    store: credential::Store,
+) -> Element<'a, Message> {
+    let focused = configure.focus == index;
+    field_anchor(
+        configure.id,
+        index,
+        container(radio(
+            label,
+            store,
+            configure.destination,
+            Message::ConfigureStore,
+        ))
+        .width(Length::Fill)
+        .padding(4)
+        .style(move |theme: &Theme| {
+            let color = if focused {
+                theme.extended_palette().primary.strong.color
+            } else {
+                iced::Color::TRANSPARENT
+            };
+            container::Style {
+                border: Border {
+                    color,
+                    width: 2.0,
+                    radius: 4.0.into(),
+                },
+                ..container::Style::default()
+            }
+        }),
+    )
+}
+
+/// Index of `id` after a reload. A missing row falls back to the first one
+/// so a deleted VM does not leave the selection past the end of the list.
+fn resolve_index<T>(
+    rows: &[T], id: Option<u32>, id_of: impl Fn(&T) -> u32,
+) -> Option<usize> {
+    if let Some(id) = id
+        && let Some(index) = rows.iter().position(|row| id_of(row) == id)
+    {
+        return Some(index);
+    }
+    rows.first().map(|_| 0)
+}
+
+fn saved_row_ids(
+    places: &HashMap<window::Id, Place>,
+    index_of: impl Fn(&Place) -> Option<usize>,
+    id_at: impl Fn(usize) -> Option<u32>,
+) -> Vec<(window::Id, Option<u32>)> {
+    places
+        .iter()
+        .map(|(window, place)| (*window, index_of(place).and_then(&id_at)))
+        .collect()
+}
+
+fn write_saved_rows<T>(
+    places: &mut HashMap<window::Id, Place>,
+    saved: Vec<(window::Id, Option<u32>)>, rows: &[T],
+    slot: impl Fn(&mut Place) -> &mut Option<usize>, id_of: impl Fn(&T) -> u32,
+) {
+    for (window, id) in saved {
+        if let Some(place) = places.get_mut(&window) {
+            *slot(place) = resolve_index(rows, id, &id_of);
+        }
+    }
 }
 
 fn menu_caption(field: &PromptField) -> String {
@@ -2890,11 +4051,29 @@ fn place_menu(
 }
 
 fn choice_button(theme: &Theme, status: ButtonStatus) -> button_style::Style {
+    choice_button_paint(theme, status, false)
+}
+
+fn choice_button_focused(
+    theme: &Theme, status: ButtonStatus,
+) -> button_style::Style {
+    choice_button_paint(theme, status, true)
+}
+
+fn choice_button_paint(
+    theme: &Theme, status: ButtonStatus, focused: bool,
+) -> button_style::Style {
     let palette = theme.extended_palette();
-    let border_color = match status {
-        ButtonStatus::Hovered | ButtonStatus::Pressed => palette.primary.strong.color,
-        ButtonStatus::Active | ButtonStatus::Disabled => {
-            palette.background.strong.color
+    let border_color = if focused {
+        palette.primary.strong.color
+    } else {
+        match status {
+            ButtonStatus::Hovered | ButtonStatus::Pressed => {
+                palette.primary.strong.color
+            }
+            ButtonStatus::Active | ButtonStatus::Disabled => {
+                palette.background.strong.color
+            }
         }
     };
     button_style::Style {
@@ -2902,7 +4081,7 @@ fn choice_button(theme: &Theme, status: ButtonStatus) -> button_style::Style {
         text_color: palette.background.base.text,
         border: Border {
             color: border_color,
-            width: 1.0,
+            width: 2.0,
             radius: 2.0.into(),
         },
         ..button_style::Style::default()
@@ -2913,7 +4092,9 @@ fn menu_row_style(theme: &Theme, status: ButtonStatus) -> button_style::Style {
     let palette = theme.extended_palette();
     let pair = match status {
         ButtonStatus::Hovered | ButtonStatus::Pressed => palette.primary.weak,
-        ButtonStatus::Active | ButtonStatus::Disabled => palette.background.base,
+        ButtonStatus::Active | ButtonStatus::Disabled => {
+            palette.background.base
+        }
     };
     button_style::Style {
         background: Some(Background::Color(pair.color)),
@@ -2934,6 +4115,139 @@ fn menu_panel(theme: &Theme) -> container::Style {
             radius: 4.0.into(),
         },
         ..container::Style::default()
+    }
+}
+
+/// Records a click on a form field without eating the child's event.
+///
+/// `mouse_area` drops `on_press` when the child captures the click. Text
+/// inputs and menu buttons do capture it, so the field index would never
+/// update and the next Tab would leave from the wrong place.
+struct FieldAnchor<'a> {
+    window: window::Id,
+    index: usize,
+    content: Element<'a, Message>,
+}
+
+fn field_anchor<'a>(
+    window: window::Id, index: usize, content: impl Into<Element<'a, Message>>,
+) -> Element<'a, Message> {
+    Element::from(FieldAnchor {
+        window,
+        index,
+        content: content.into(),
+    })
+}
+
+impl<'a> Widget<Message, Theme, iced::Renderer> for FieldAnchor<'a> {
+    fn children(&self) -> Vec<Tree> {
+        vec![Tree::new(&self.content)]
+    }
+
+    fn diff(&self, tree: &mut Tree) {
+        tree.diff_children(std::slice::from_ref(&self.content));
+    }
+
+    fn size(&self) -> Size<Length> {
+        self.content.as_widget().size()
+    }
+
+    fn layout(
+        &self, tree: &mut Tree, renderer: &iced::Renderer,
+        limits: &layout::Limits,
+    ) -> layout::Node {
+        self.content
+            .as_widget()
+            .layout(&mut tree.children[0], renderer, limits)
+    }
+
+    fn operate(
+        &self, tree: &mut Tree, layout: layout::Layout<'_>,
+        renderer: &iced::Renderer,
+        operation: &mut dyn iced::advanced::widget::Operation,
+    ) {
+        self.content.as_widget().operate(
+            &mut tree.children[0],
+            layout,
+            renderer,
+            operation,
+        );
+    }
+
+    fn on_event(
+        &mut self, tree: &mut Tree, event: iced::Event,
+        layout: layout::Layout<'_>, cursor: mouse::Cursor,
+        renderer: &iced::Renderer,
+        clipboard: &mut dyn iced::advanced::Clipboard,
+        shell: &mut iced::advanced::Shell<'_, Message>, viewport: &Rectangle,
+    ) -> event::Status {
+        let status = self.content.as_widget_mut().on_event(
+            &mut tree.children[0],
+            event.clone(),
+            layout,
+            cursor,
+            renderer,
+            clipboard,
+            shell,
+            viewport,
+        );
+        let pressed = matches!(
+            event,
+            iced::Event::Mouse(mouse::Event::ButtonPressed(
+                mouse::Button::Left
+            )) | iced::Event::Touch(iced::touch::Event::FingerPressed { .. })
+        );
+        if pressed && cursor.is_over(layout.bounds()) {
+            shell.publish(Message::FieldFocused(self.window, self.index));
+        }
+        status
+    }
+
+    fn mouse_interaction(
+        &self, tree: &Tree, layout: layout::Layout<'_>, cursor: mouse::Cursor,
+        viewport: &Rectangle, renderer: &iced::Renderer,
+    ) -> mouse::Interaction {
+        self.content.as_widget().mouse_interaction(
+            &tree.children[0],
+            layout,
+            cursor,
+            viewport,
+            renderer,
+        )
+    }
+
+    fn draw(
+        &self, tree: &Tree, renderer: &mut iced::Renderer, theme: &Theme,
+        style: &iced::advanced::renderer::Style, layout: layout::Layout<'_>,
+        cursor: mouse::Cursor, viewport: &Rectangle,
+    ) {
+        self.content.as_widget().draw(
+            &tree.children[0],
+            renderer,
+            theme,
+            style,
+            layout,
+            cursor,
+            viewport,
+        );
+    }
+
+    fn overlay<'b>(
+        &'b mut self, tree: &'b mut Tree, layout: layout::Layout<'_>,
+        renderer: &iced::Renderer, translation: Vector,
+    ) -> Option<overlay::Element<'b, Message, Theme, iced::Renderer>> {
+        self.content.as_widget_mut().overlay(
+            &mut tree.children[0],
+            layout,
+            renderer,
+            translation,
+        )
+    }
+}
+
+impl<'a> From<FieldAnchor<'a>> for Element<'a, Message> {
+    fn from(anchor: FieldAnchor<'a>) -> Self {
+        Element::new(anchor)
     }
 }
 
@@ -2960,7 +4274,8 @@ struct MenuOverlay<'a, Message> {
     on_close: Message,
 }
 
-impl<'a, Message> Widget<Message, Theme, iced::Renderer> for DropDown<'a, Message>
+impl<'a, Message> Widget<Message, Theme, iced::Renderer>
+    for DropDown<'a, Message>
 where
     Message: Clone + 'static,
 {
@@ -2987,7 +4302,8 @@ where
     }
 
     fn layout(
-        &self, tree: &mut Tree, renderer: &iced::Renderer, limits: &layout::Limits,
+        &self, tree: &mut Tree, renderer: &iced::Renderer,
+        limits: &layout::Limits,
     ) -> layout::Node {
         self.control
             .as_widget()
@@ -3008,8 +4324,9 @@ where
     }
 
     fn on_event(
-        &mut self, tree: &mut Tree, event: iced::Event, layout: layout::Layout<'_>,
-        cursor: mouse::Cursor, renderer: &iced::Renderer,
+        &mut self, tree: &mut Tree, event: iced::Event,
+        layout: layout::Layout<'_>, cursor: mouse::Cursor,
+        renderer: &iced::Renderer,
         clipboard: &mut dyn iced::advanced::Clipboard,
         shell: &mut iced::advanced::Shell<'_, Message>, viewport: &Rectangle,
     ) -> event::Status {
@@ -3087,7 +4404,8 @@ where
     }
 }
 
-impl<'a, Message> Overlay<Message, Theme, iced::Renderer> for MenuOverlay<'a, Message>
+impl<'a, Message> Overlay<Message, Theme, iced::Renderer>
+    for MenuOverlay<'a, Message>
 where
     Message: Clone + 'static,
 {
@@ -3142,10 +4460,8 @@ where
             }
         }
         match &event {
-            iced::Event::Mouse(_) | iced::Event::Touch(_) => self
-                .list
-                .as_widget_mut()
-                .on_event(
+            iced::Event::Mouse(_) | iced::Event::Touch(_) => {
+                self.list.as_widget_mut().on_event(
                     self.tree,
                     event,
                     layout,
@@ -3154,7 +4470,8 @@ where
                     clipboard,
                     shell,
                     &menu_bounds,
-                ),
+                )
+            }
             _ => event::Status::Ignored,
         }
     }
@@ -3163,9 +4480,9 @@ where
         &self, layout: layout::Layout<'_>, cursor: mouse::Cursor,
         viewport: &Rectangle, renderer: &iced::Renderer,
     ) -> mouse::Interaction {
-        self.list.as_widget().mouse_interaction(
-            self.tree, layout, cursor, viewport, renderer,
-        )
+        self.list
+            .as_widget()
+            .mouse_interaction(self.tree, layout, cursor, viewport, renderer)
     }
 }
 
@@ -3416,7 +4733,9 @@ async fn run_action(
                 };
                 let result = match verb {
                     "on" => MetalServer::start(client, mbpkgid, &body).await,
-                    "off" => MetalServer::shutdown(client, mbpkgid, &body).await,
+                    "off" => {
+                        MetalServer::shutdown(client, mbpkgid, &body).await
+                    }
                     _ => MetalServer::reboot(client, mbpkgid, &body).await,
                 };
                 result.map_err(|err| err.to_string())?;
@@ -3480,7 +4799,8 @@ async fn run_action(
                 return Err("hostname does not match".into());
             }
             let cancel_type = required_text(val("cancel_type"), "cancel_type")?;
-            if cancel_type != "Immediate" && cancel_type != "End of Billing Period"
+            if cancel_type != "Immediate"
+                && cancel_type != "End of Billing Period"
             {
                 return Err("cancel_type is required".into());
             }
@@ -3508,9 +4828,10 @@ async fn run_action(
         DeskAction::NewKey => {
             let name = required_text(val("name"), "name")?;
             let ssh_key = required_text(val("public key"), "public key")?;
-            let created = SSHKeys::create(client, &SshKeyBody { name, ssh_key })
-                .await
-                .map_err(|err| err.to_string())?;
+            let created =
+                SSHKeys::create(client, &SshKeyBody { name, ssh_key })
+                    .await
+                    .map_err(|err| err.to_string())?;
             Ok(format!(
                 "ID: {}, Name: {}, Fingerprint: {}",
                 created.id, created.name, created.fingerprint
@@ -3640,6 +4961,82 @@ fn loaded_line(plural: &str, count: usize) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn tab_wraps_forward_and_back_through_every_field() {
+        assert_eq!(next_focus(0, 5, true), 1);
+        assert_eq!(next_focus(4, 5, true), 0);
+        assert_eq!(next_focus(0, 5, false), 4);
+        assert_eq!(next_focus(2, 5, false), 1);
+        assert_eq!(next_focus(0, 1, true), 0);
+        assert_eq!(next_focus(0, 1, false), 0);
+        assert_eq!(next_focus(3, 0, true), 0);
+    }
+
+    #[test]
+    fn popup_forms_tab_in_field_order() {
+        let server = build_server_prompt(
+            "Create server",
+            "Create server",
+            DeskAction::CreateServer,
+        );
+        assert_eq!(
+            labels(&server),
+            ["fqdn", "plan", "location", "image", "ssh key"]
+        );
+        let record = record_prompt(
+            "New record",
+            "New record",
+            false,
+            DeskAction::CreateRecord {
+                domain_id: 1,
+                zone: "example.com".into(),
+            },
+        );
+        assert_eq!(labels(&record), ["name", "type", "content", "ttl", "prio"]);
+        let update = record_prompt(
+            "Update record",
+            "Update record",
+            true,
+            DeskAction::UpdateRecord {
+                domain_id: 1,
+                zone: "example.com".into(),
+            },
+        );
+        assert_eq!(
+            labels(&update),
+            ["id", "name", "type", "content", "ttl", "prio"]
+        );
+        let key = build_prompt(
+            "New key",
+            "New key",
+            &["name", "public key"],
+            DeskAction::NewKey,
+        );
+        assert_eq!(labels(&key), ["name", "public key"]);
+        assert_eq!(server.focus, 0);
+        assert_eq!(CONFIGURE_FIELDS, 4);
+    }
+
+    fn labels(prompt: &DeskPrompt) -> Vec<&str> {
+        prompt
+            .fields
+            .iter()
+            .map(|field| field.label.as_str())
+            .collect()
+    }
+
+    #[test]
+    fn configure_window_is_wider_than_the_key_and_has_a_minimum() {
+        assert_eq!(configure_width(""), CONFIGURE_MIN_WIDTH);
+        assert_eq!(configure_width("abc"), CONFIGURE_MIN_WIDTH);
+        let eighty = "k".repeat(80);
+        let wide = configure_width(&eighty);
+        assert!(wide > CONFIGURE_MIN_WIDTH);
+        assert!(wide > eighty.chars().count() as f32 * 16.0);
+        let longer = configure_width(&"k".repeat(120));
+        assert!(longer > wide);
+    }
 
     #[test]
     fn vertical_split_drag_changes_pane_widths() {
@@ -3868,7 +5265,10 @@ mod tests {
                 .collect(),
             false,
         );
-        let FieldKind::Menu { options, loaded, .. } = field.kind else {
+        let FieldKind::Menu {
+            options, loaded, ..
+        } = field.kind
+        else {
             panic!("cancel_type is a menu");
         };
         assert!(loaded);
@@ -3881,11 +5281,25 @@ mod tests {
         );
     }
 
+    #[test]
+    fn a_refresh_keeps_the_selected_id_when_rows_change() {
+        let rows = [10_u32, 30, 40];
+        assert_eq!(resolve_index(&rows, Some(30), |id| *id), Some(1));
+        let grown = [10_u32, 20, 30, 40];
+        assert_eq!(resolve_index(&grown, Some(30), |id| *id), Some(2));
+        let removed = [10_u32, 40];
+        assert_eq!(resolve_index(&removed, Some(30), |id| *id), Some(0));
+        let empty: [u32; 0] = [];
+        assert_eq!(resolve_index(&empty, Some(30), |id| *id), None);
+        assert_eq!(resolve_index(&rows, None, |id| *id), Some(0));
+    }
+
     fn pane_widths(panes: &pane_grid::State<Side>) -> (f32, f32) {
         let regions = panes
             .layout()
             .pane_regions(8.0, iced::Size::new(1000.0, 400.0));
-        let widths: Vec<f32> = regions.values().map(|region| region.width).collect();
+        let widths: Vec<f32> =
+            regions.values().map(|region| region.width).collect();
         assert_eq!(widths.len(), 2);
         (widths[0], widths[1])
     }

@@ -729,6 +729,25 @@ impl App {
         self.queue_list();
     }
 
+    /// Re-fetch the list on the open tab. Servers also refresh the selected
+    /// server's detail when that list arrives. A fetch already running is left
+    /// alone. Success does not add a status line, and an open form keeps its
+    /// text, selection, and scroll position.
+    pub fn refresh_open_list(&mut self) {
+        if !self.accepting {
+            return;
+        }
+        match self.tab {
+            Tab::Servers => self.refresh_servers(),
+            Tab::SshKeys => self.refresh_list(Slot::Ssh, None),
+            Tab::Locations => {
+                self.refresh_list(Slot::Locations, Some(Slot::LocationDetail))
+            }
+            Tab::Dns => self.refresh_list(Slot::Zones, Some(Slot::ZoneDetail)),
+            Tab::Account => self.refresh_list(Slot::Account, None),
+        }
+    }
+
     /// Re-fetch the open server list. Its detail is fetched when the list arrives.
     /// A fetch already running is left alone, and other tabs are not touched.
     /// Success does not add a status line.
@@ -742,6 +761,38 @@ impl App {
         let token = self.issue(Slot::Servers, self.selection_gen);
         self.mark_silent(Slot::Servers);
         self.pending.push(Request::Servers(token));
+    }
+
+    /// Quiet reload of one list. `detail` is the pane that belongs to the
+    /// current selection; a reload already running there is left alone.
+    fn refresh_list(&mut self, slot: Slot, detail: Option<Slot>) {
+        if self.slot_busy(slot)
+            || detail.is_some_and(|slot| self.slot_busy(slot))
+        {
+            return;
+        }
+        let token = self.issue(slot, self.selection_gen);
+        self.mark_silent(slot);
+        match slot {
+            Slot::Ssh => self.pending.push(Request::Ssh(token)),
+            Slot::Locations => self.pending.push(Request::Locations(token)),
+            Slot::Zones => self.pending.push(Request::Zones(token)),
+            Slot::Account => self.pending.push(Request::Account(token)),
+            Slot::Servers
+            | Slot::ServerDetail
+            | Slot::SshCreate
+            | Slot::LocationDetail
+            | Slot::ZoneDetail
+            | Slot::Power
+            | Slot::ServerList
+            | Slot::Write
+            | Slot::Catalog => {}
+        }
+    }
+
+    fn slot_busy(&self, slot: Slot) -> bool {
+        let track = self.track(slot);
+        track.loading || track.silent
     }
 
     fn server_fetch_busy(&self) -> bool {
@@ -2268,6 +2319,7 @@ impl App {
         if !self.accept_page(token) {
             return;
         }
+        let silent = self.track(token.slot).silent;
         self.finish(token);
         match result {
             Ok(rows) => {
@@ -2277,12 +2329,14 @@ impl App {
                 self.reconcile(moved, previous, |app, id| {
                     app.keys.iter().any(|row| u64::from(row.id) == id)
                 });
-                self.banner_ok(loaded("ssh keys", self.keys.len()));
+                if !silent {
+                    self.banner_ok(loaded("ssh keys", self.keys.len()));
+                }
                 self.normalize_focus();
                 self.settle_focus();
                 self.park_list();
             }
-            Err(err) => self.banner_error(err),
+            Err(err) => self.report_refresh_error(silent, err),
         }
     }
 
@@ -2292,6 +2346,7 @@ impl App {
         if !self.accept_page(token) {
             return;
         }
+        let silent = self.track(token.slot).silent;
         self.finish(token);
         match result {
             Ok(rows) => {
@@ -2301,15 +2356,21 @@ impl App {
                 self.reconcile(moved, previous, |app, id| {
                     app.locations.iter().any(|row| u64::from(row.id) == id)
                 });
-                if self.location_selected.is_some() {
+                // A quiet refresh keeps the open detail. A new selection
+                // still needs that location's pane.
+                if self.location_selected.is_some()
+                    && (!silent || self.location_selected != previous)
+                {
                     self.queue_detail();
                 }
-                self.banner_ok(loaded("locations", self.locations.len()));
+                if !silent {
+                    self.banner_ok(loaded("locations", self.locations.len()));
+                }
                 self.normalize_focus();
                 self.settle_focus();
                 self.park_list();
             }
-            Err(err) => self.banner_error(err),
+            Err(err) => self.report_refresh_error(silent, err),
         }
     }
 
@@ -2319,6 +2380,7 @@ impl App {
         if !self.accept_page(token) {
             return;
         }
+        let silent = self.track(token.slot).silent;
         self.finish(token);
         match result {
             Ok(rows) => {
@@ -2328,15 +2390,19 @@ impl App {
                 self.reconcile(moved, previous, |app, id| {
                     app.zones.iter().any(|row| u64::from(row.id) == id)
                 });
-                if self.zone_selected.is_some() {
+                if self.zone_selected.is_some()
+                    && (!silent || self.zone_selected != previous)
+                {
                     self.queue_detail();
                 }
-                self.banner_ok(loaded("zones", self.zones.len()));
+                if !silent {
+                    self.banner_ok(loaded("zones", self.zones.len()));
+                }
                 self.normalize_focus();
                 self.settle_focus();
                 self.park_list();
             }
-            Err(err) => self.banner_error(err),
+            Err(err) => self.report_refresh_error(silent, err),
         }
     }
 
@@ -2473,15 +2539,18 @@ impl App {
         if !self.accept_page(token) {
             return;
         }
+        let silent = self.track(token.slot).silent;
         self.finish(token);
         match result {
             Ok(pane) => {
                 self.account = Some(pane);
-                self.banner_ok("account loaded");
+                if !silent {
+                    self.banner_ok("account loaded");
+                }
                 self.normalize_focus();
                 self.settle_focus();
             }
-            Err(err) => self.banner_error(err),
+            Err(err) => self.report_refresh_error(silent, err),
         }
     }
 
@@ -2724,6 +2793,10 @@ impl App {
     }
 
     fn report_server_error(&mut self, silent: bool, text: impl Into<String>) {
+        self.report_refresh_error(silent, text);
+    }
+
+    fn report_refresh_error(&mut self, silent: bool, text: impl Into<String>) {
         if silent {
             self.banner_error_once(text);
         } else {
@@ -3581,6 +3654,127 @@ mod tests {
             }),
         });
         assert_eq!(app.status_lines()[0].text, "loaded 1 server");
+    }
+
+    #[test]
+    fn list_refresh_keeps_selection_scroll_and_form_text() {
+        let mut app = App::new("vapi2.netactuate.com");
+        app.tab = Tab::SshKeys;
+        app.keys = vec![
+            SshRow {
+                id: 1,
+                name: "a".into(),
+                fingerprint: "aa".into(),
+            },
+            SshRow {
+                id: 2,
+                name: "b".into(),
+                fingerprint: "bb".into(),
+            },
+        ];
+        app.ssh_selected = Some(2);
+        app.list_scroll = 1;
+        app.list_window = 4;
+        app.prompt = Some(Prompt {
+            title: "New key".into(),
+            hint: String::new(),
+            fields: vec![PromptField {
+                label: "name".into(),
+                value: "typed-name".into(),
+                kind: FieldKind::Text,
+            }],
+            focus: PromptFocus::Field(0),
+            submit_label: "New key".into(),
+            kind: PromptKind::NewKey,
+            return_focus: Focus::Tab(Tab::SshKeys),
+        });
+
+        app.refresh_open_list();
+        let token = match app.drain_requests().as_slice() {
+            [Request::Ssh(token)] => *token,
+            other => panic!("expected one ssh list request, got {other:?}"),
+        };
+        app.refresh_open_list();
+        assert!(app.drain_requests().is_empty());
+
+        app.apply(Reply::Ssh {
+            token,
+            result: Ok(vec![
+                SshRow {
+                    id: 1,
+                    name: "a".into(),
+                    fingerprint: "aa".into(),
+                },
+                SshRow {
+                    id: 9,
+                    name: "c".into(),
+                    fingerprint: "cc".into(),
+                },
+                SshRow {
+                    id: 2,
+                    name: "b2".into(),
+                    fingerprint: "bb".into(),
+                },
+            ]),
+        });
+        assert_eq!(app.ssh_selected, Some(2));
+        assert_eq!(app.keys[2].name, "b2");
+        assert_eq!(app.list_scroll, 1);
+        let prompt = app.prompt.as_ref().unwrap();
+        assert_eq!(prompt.fields[0].value, "typed-name");
+        assert_eq!(prompt.focus, PromptFocus::Field(0));
+        assert!(app.status_lines().is_empty());
+        assert!(app.drain_requests().is_empty());
+
+        app.tab = Tab::Locations;
+        app.locations = vec![LocationRow {
+            id: 5,
+            name: "old".into(),
+            continent: "NA".into(),
+            iata: "SJC".into(),
+        }];
+        app.location_selected = Some(5);
+        app.location_detail = Some((
+            5,
+            Pane {
+                title: "old".into(),
+                subtitle: String::new(),
+                fields: Vec::new(),
+                sections: Vec::new(),
+            },
+        ));
+        app.list_scroll = 0;
+        app.refresh_open_list();
+        let token = match app.drain_requests().as_slice() {
+            [Request::Locations(token)] => *token,
+            other => {
+                panic!("expected one location list request, got {other:?}")
+            }
+        };
+        app.apply(Reply::Locations {
+            token,
+            result: Ok(vec![
+                LocationRow {
+                    id: 4,
+                    name: "newer".into(),
+                    continent: "EU".into(),
+                    iata: "AMS".into(),
+                },
+                LocationRow {
+                    id: 5,
+                    name: "kept".into(),
+                    continent: "NA".into(),
+                    iata: "SJC".into(),
+                },
+            ]),
+        });
+        assert_eq!(app.location_selected, Some(5));
+        assert_eq!(
+            app.location_detail.as_ref().map(|detail| detail.0),
+            Some(5)
+        );
+        assert!(app.drain_requests().is_empty());
+        assert!(app.status_lines().is_empty());
     }
 
     fn one_server_request(app: &mut App) -> Token {

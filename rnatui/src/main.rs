@@ -95,8 +95,9 @@ async fn connect() -> (Option<Arc<NaClient>>, String, Option<String>) {
     }
 }
 
-/// How often the open server list and its detail are fetched again.
-const SERVER_REFRESH: Duration = Duration::from_secs(2);
+/// How often the list on the open tab is fetched again.
+/// A created or deleted VM shows up on the next pass, within about 30 seconds.
+const LIST_REFRESH: Duration = Duration::from_secs(10);
 
 async fn event_loop(
     terminal: &mut Term, app: &mut App, client: Option<Arc<NaClient>>,
@@ -104,11 +105,11 @@ async fn event_loop(
 ) -> anyhow::Result<()> {
     let mut events = EventStream::new();
     let mut screen = Screen::default();
-    let mut server_refresh = tokio::time::interval(SERVER_REFRESH);
-    server_refresh
+    let mut list_refresh = tokio::time::interval(LIST_REFRESH);
+    list_refresh
         .set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
-    // The first tick is immediate. Boot already requested the server list.
-    server_refresh.tick().await;
+    // The first tick is immediate. Boot already requested the open list.
+    list_refresh.tick().await;
     loop {
         // `draw` finishes before the next await, so the backend is not borrowed
         // across a suspension point.
@@ -128,8 +129,8 @@ async fn event_loop(
                 }
                 Action::Continue
             }
-            _ = server_refresh.tick(), if client.is_some() => {
-                app.refresh_servers();
+            _ = list_refresh.tick(), if client.is_some() => {
+                app.refresh_open_list();
                 Action::Continue
             }
         };
