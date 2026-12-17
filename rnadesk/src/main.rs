@@ -4,27 +4,62 @@
 //! Desktop window for the NetActuate API, built on the `rnaapi` crate.
 //!
 //! The sections match `rnatui`. The window opens on Servers. Tabs are
-//! Servers, SSH keys, Locations, DNS, and Account. On Servers the actions
-//! are Create server, On, Off, Reboot, Rebuild, Terminate, and Cancel.
-//! The selected server also has Jobs, Address, and Bandwidth.
+//! Servers, SSH keys, Locations, DNS, Account, and Logs. On Servers the
+//! actions are Create server, On, Off, Reboot, Rebuild, Terminate, and
+//! Cancel. The selected server also has Jobs, Address, and Bandwidth.
+//! Each action opens its own window. The Logs tab shows the same kind of
+//! status lines `rnatui` keeps in its log pane.
+//!
+//! Create server and Rebuild pick plan, location, image, and SSH key from
+//! the catalog `rnatui` loads (`Plan::list`, `Location::list`, `Image::list`,
+//! `SSHKeys::list`). The menu stays inside the popup. Cancel's `cancel_type`
+//! is Immediate or End of Billing Period, and agree sends `true`. Record
+//! type offers the names in `rnatui`'s hint and still accepts another type.
+//! New key can read a public key file.
+//!
+//! The window follows the desktop light/dark setting. On Linux an explicit
+//! GNOME `org.gnome.desktop.interface color-scheme` (`prefer-dark` or
+//! `prefer-light`) wins. `default` follows the XDG portal
+//! `org.freedesktop.appearance` `color-scheme` (`1` dark, `2` light, `0` no
+//! preference) through the `dark-light` crate. That crate reads
+//! `AppleInterfaceStyle` on macOS and `AppsUseLightTheme` on Windows.
 //!
 //! `API_KEY` is required. `API_ADDRESS` is optional and defaults to
 //! `https://vapi2.netactuate.com/api/`.
 
+use std::collections::HashMap;
 use std::future::Future;
 use std::sync::Arc;
 
-use iced::widget::{button, column, container, row, scrollable, text};
-use iced::{Element, Length, Task};
+use iced::font::{Family, Font, Weight};
+use iced::futures::{SinkExt, Stream};
+use iced::widget::button::{self as button_style, Status as ButtonStatus};
+use iced::advanced::widget::tree::{self, Tree};
+use iced::advanced::{layout, overlay, Overlay, Widget};
+use iced::widget::{
+    button, column, container, horizontal_rule, pane_grid, row, scrollable,
+    text, text_input,
+};
+use iced::{
+    alignment, border, event, mouse, window, Background, Border, Element,
+    Length, Point, Rectangle, Size, Subscription, Task, Theme, Vector,
+};
 use rnaapi::config::Settings;
 use rnaapi::endpoints::{
-    Details, IPv4, IPv6, Image, Invoices, Location, MetalServer, MonthlyBw,
-    SSHKeys, Server, Sizes, SrvJob, SrvStatus, Zone,
+    CancelPackage, DedicatedAction, DeleteServer, Details, IPv4, IPv6, Image,
+    Invoices, Location, MetalServer, MonthlyBw, Package, Plan, Record,
+    RecordBody, RecordUpdate, SSHKeys, Server, ServerBuildRequest, ServerPower,
+    Sizes,
+    SrvJob, SrvStatus, SshKeyBody, Zone, ZoneBody,
 };
 use rnaapi::NaClient;
 
 fn main() -> iced::Result {
-    iced::application("rnadesk", App::update, App::view).run_with(App::boot)
+    iced::daemon(App::title, App::update, App::view)
+        .theme(App::theme)
+        .style(appearance)
+        .subscription(App::subscription)
+        .run_with(App::boot)
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -34,6 +69,7 @@ enum TabId {
     Locations,
     Dns,
     Account,
+    Logs,
 }
 
 impl TabId {
@@ -44,15 +80,17 @@ impl TabId {
             TabId::Locations => "Locations",
             TabId::Dns => "DNS",
             TabId::Account => "Account",
+            TabId::Logs => "Logs",
         }
     }
 
-    const ALL: [TabId; 5] = [
+    const ALL: [TabId; 6] = [
         TabId::Servers,
         TabId::SshKeys,
         TabId::Locations,
         TabId::Dns,
         TabId::Account,
+        TabId::Logs,
     ];
 }
 
@@ -69,14 +107,6 @@ impl PaneId {
             PaneId::Jobs => "Jobs",
             PaneId::Address => "Address",
             PaneId::Bandwidth => "Bandwidth",
-        }
-    }
-
-    fn header(self) -> &'static str {
-        match self {
-            PaneId::Jobs => "id  inserted  status  command",
-            PaneId::Address => "kind  ip  netmask  gateway  reverse",
-            PaneId::Bandwidth => "date  rx  tx",
         }
     }
 
@@ -132,17 +162,38 @@ struct Detail {
     sections: Vec<(String, Vec<String>)>,
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Side {
+    List,
+    Detail,
+}
+
+#[derive(Clone, Debug)]
+struct LogLine {
+    error: bool,
+    text: String,
+}
+
 struct App {
+    theme: Theme,
+    panes: pane_grid::State<Side>,
+    main: window::Id,
+    window_width: f32,
+    popups: HashMap<window::Id, DeskPrompt>,
+    /// Where the main window was when each popup opened. Cancel puts it back.
+    return_to: HashMap<window::Id, Place>,
+    log: Vec<LogLine>,
     host: String,
     banner: String,
+    banner_error: bool,
     client: Option<Arc<NaClient>>,
     tab: TabId,
     pane: PaneId,
     servers: Vec<DeskServer>,
     server: Option<usize>,
-    jobs: Vec<String>,
-    addresses: Vec<String>,
-    bandwidth: Vec<String>,
+    jobs: Vec<Vec<String>>,
+    addresses: Vec<Vec<String>>,
+    bandwidth: Vec<Vec<String>>,
     keys: Vec<KeyRow>,
     key: Option<usize>,
     locations: Vec<LocRow>,
@@ -157,6 +208,7 @@ struct App {
 #[derive(Debug, Clone)]
 enum Message {
     Boot(Result<Boot, String>),
+    Scheme(Theme),
     Tab(TabId),
     Pane(PaneId),
     Server(usize),
@@ -170,6 +222,23 @@ enum Message {
     Zones(Result<Vec<ZoneListRow>, String>),
     ZoneDetail(Result<Detail, String>),
     Account(Result<Detail, String>),
+    Command(&'static str),
+    PromptInput(window::Id, usize, String),
+    ChoiceOpen(window::Id, usize),
+    ChoiceQuery(window::Id, usize, String),
+    ChoiceAccept(window::Id, usize),
+    ChoiceClose(window::Id, usize),
+    ChoicePicked(window::Id, usize, Choice),
+    Catalog(window::Id, Catalog),
+    PickKey(window::Id),
+    KeyFile(window::Id, Result<Option<String>, String>),
+    PromptSubmit(window::Id),
+    DismissPopup(window::Id),
+    CommandDone(window::Id, Result<String, String>),
+    PopupOpened(window::Id),
+    WindowClosed(window::Id),
+    PaneResized(pane_grid::ResizeEvent),
+    WindowWidth(window::Id, f32),
 }
 
 #[derive(Clone)]
@@ -192,20 +261,49 @@ impl std::fmt::Debug for Boot {
 struct PaneData {
     mbpkgid: u32,
     status: Option<String>,
-    jobs: Vec<String>,
-    addresses: Vec<String>,
-    bandwidth: Vec<String>,
+    jobs: Vec<Vec<String>>,
+    addresses: Vec<Vec<String>>,
+    bandwidth: Vec<Vec<String>>,
 }
 
 impl App {
+    fn title(&self, window: window::Id) -> String {
+        self.popups
+            .get(&window)
+            .map(|prompt| prompt.title.clone())
+            .unwrap_or_else(|| "rnadesk".to_string())
+    }
+
+    fn theme(&self, _window: window::Id) -> Theme {
+        self.theme.clone()
+    }
+
+    fn subscription(&self) -> Subscription<Message> {
+        Subscription::batch([
+            Subscription::run(scheme_stream),
+            event::listen_with(window_width_event),
+            event::listen_with(escape_event),
+            window::close_events().map(Message::WindowClosed),
+        ])
+    }
+
     fn boot() -> (Self, Task<Message>) {
+        let (main, open) = window::open(main_window());
         let host = Settings::new()
             .map(|settings| api_host(&settings.api_url))
             .unwrap_or_else(|_| api_host(Settings::API_ADDRESS));
         (
             Self {
+                theme: system_theme(),
+                panes: desk_panes(0.42),
+                main,
+                window_width: 1120.0,
+                popups: HashMap::new(),
+                return_to: HashMap::new(),
+                log: Vec::new(),
                 host,
                 banner: String::new(),
+                banner_error: false,
                 client: None,
                 tab: TabId::Servers,
                 pane: PaneId::Jobs,
@@ -224,22 +322,48 @@ impl App {
                 zone_detail: None,
                 account: None,
             },
-            Task::perform(load_boot(), Message::Boot),
+            Task::batch([
+                open.map(Message::PopupOpened),
+                Task::perform(load_boot(), Message::Boot),
+            ]),
         )
+    }
+
+    fn remember(&mut self, text: impl Into<String>, error: bool) {
+        let text = push_log(&mut self.log, text.into(), error);
+        if text.is_empty() {
+            return;
+        }
+        self.banner = text;
+        self.banner_error = error;
+    }
+
+    fn remember_quiet(&mut self, text: impl Into<String>) {
+        let _ = push_log(&mut self.log, text.into(), false);
     }
 
     fn update(&mut self, message: Message) -> Task<Message> {
         match message {
+            Message::Scheme(theme) => {
+                if self.theme != theme {
+                    self.theme = theme;
+                }
+                Task::none()
+            }
             Message::Boot(result) => match result {
                 Ok(boot) => {
                     self.host = boot.host;
                     self.client = Some(boot.client);
                     self.servers = boot.servers;
                     self.server = self.servers.first().map(|_| 0);
+                    self.remember_quiet(loaded_line(
+                        "servers",
+                        self.servers.len(),
+                    ));
                     self.load_selected_server()
                 }
                 Err(err) => {
-                    self.banner = err;
+                    self.remember(err, true);
                     Task::none()
                 }
             },
@@ -274,20 +398,27 @@ impl App {
                 self.load_selected_server()
             }
             Message::ServerPane(result) => {
-                if let Ok(data) = result
-                    && self.selected_server().is_some_and(|server| {
-                        server.mbpkgid == data.mbpkgid
-                    })
-                {
-                    if let Some(status) = data.status
-                        && let Some(index) = self.server
-                        && let Some(server) = self.servers.get_mut(index)
-                    {
-                        server.status = status;
+                match result {
+                    Ok(data) => {
+                        if self.selected_server().is_some_and(|server| {
+                            server.mbpkgid == data.mbpkgid
+                        }) {
+                            if let Some(status) = data.status
+                                && let Some(index) = self.server
+                                && let Some(server) = self.servers.get_mut(index)
+                            {
+                                server.status = status;
+                            }
+                            self.jobs = data.jobs;
+                            self.addresses = data.addresses;
+                            self.bandwidth = data.bandwidth;
+                            self.remember_quiet(format!(
+                                "server {} loaded",
+                                data.mbpkgid
+                            ));
+                        }
                     }
-                    self.jobs = data.jobs;
-                    self.addresses = data.addresses;
-                    self.bandwidth = data.bandwidth;
+                    Err(err) => self.remember(err, true),
                 }
                 Task::none()
             }
@@ -300,8 +431,12 @@ impl App {
                     Ok(rows) => {
                         self.keys = rows;
                         self.key = self.keys.first().map(|_| 0);
+                        self.remember_quiet(loaded_line(
+                            "ssh keys",
+                            self.keys.len(),
+                        ));
                     }
-                    Err(err) => self.banner = err,
+                    Err(err) => self.remember(err, true),
                 }
                 Task::none()
             }
@@ -319,8 +454,12 @@ impl App {
                     Ok(rows) => {
                         self.locations = rows;
                         self.location = self.locations.first().map(|_| 0);
+                        self.remember_quiet(loaded_line(
+                            "locations",
+                            self.locations.len(),
+                        ));
                     }
-                    Err(err) => self.banner = err,
+                    Err(err) => self.remember(err, true),
                 }
                 if let Some(index) = self.location {
                     return self.update(Message::Location(index));
@@ -330,7 +469,7 @@ impl App {
             Message::LocationDetail(result) => {
                 match result {
                     Ok(detail) => self.location_detail = Some(detail),
-                    Err(err) => self.banner = err,
+                    Err(err) => self.remember(err, true),
                 }
                 Task::none()
             }
@@ -347,8 +486,9 @@ impl App {
                     Ok(rows) => {
                         self.zones = rows;
                         self.zone = self.zones.first().map(|_| 0);
+                        self.remember_quiet(loaded_line("zones", self.zones.len()));
                     }
-                    Err(err) => self.banner = err,
+                    Err(err) => self.remember(err, true),
                 }
                 if let Some(index) = self.zone {
                     return self.update(Message::Zone(index));
@@ -357,15 +497,192 @@ impl App {
             }
             Message::ZoneDetail(result) => {
                 match result {
-                    Ok(detail) => self.zone_detail = Some(detail),
-                    Err(err) => self.banner = err,
+                    Ok(detail) => {
+                        let id = self.selected_zone().map(|zone| zone.id);
+                        self.zone_detail = Some(detail);
+                        if let Some(id) = id {
+                            self.remember_quiet(format!("zone {id} loaded"));
+                        }
+                    }
+                    Err(err) => self.remember(err, true),
                 }
                 Task::none()
             }
             Message::Account(result) => {
                 match result {
-                    Ok(detail) => self.account = Some(detail),
-                    Err(err) => self.banner = err,
+                    Ok(detail) => {
+                        self.account = Some(detail);
+                        self.remember_quiet("account loaded");
+                    }
+                    Err(err) => self.remember(err, true),
+                }
+                Task::none()
+            }
+            Message::Command(label) => self.open_command(label),
+            Message::PromptInput(id, index, value) => {
+                if let Some(prompt) = self.popups.get_mut(&id) {
+                    if let Some(field) = prompt.fields.get_mut(index) {
+                        if matches!(field.kind, FieldKind::Text) {
+                            field.value = value;
+                        }
+                    }
+                }
+                Task::none()
+            }
+            Message::ChoiceOpen(id, index) => {
+                if let Some(prompt) = self.popups.get_mut(&id) {
+                    for (slot, field) in prompt.fields.iter_mut().enumerate() {
+                        if let FieldKind::Menu { open, query, .. } = &mut field.kind
+                        {
+                            if slot == index {
+                                *open = true;
+                                query.clear();
+                            } else {
+                                *open = false;
+                            }
+                        }
+                    }
+                }
+                iced::widget::text_input::focus(choice_input_id(id, index))
+            }
+            Message::ChoiceQuery(id, index, text) => {
+                if let Some(prompt) = self.popups.get_mut(&id) {
+                    if let Some(field) = prompt.fields.get_mut(index) {
+                        let free = match &mut field.kind {
+                            FieldKind::Menu {
+                                query,
+                                free_text,
+                                picked,
+                                ..
+                            } => {
+                                *query = text.clone();
+                                if *free_text {
+                                    *picked = None;
+                                }
+                                *free_text
+                            }
+                            FieldKind::Text => false,
+                        };
+                        if free {
+                            field.value = text;
+                        }
+                    }
+                }
+                Task::none()
+            }
+            Message::ChoiceAccept(id, index) => {
+                let choice = self.popups.get(&id).and_then(|prompt| {
+                    let field = prompt.fields.get(index)?;
+                    let FieldKind::Menu {
+                        options,
+                        query,
+                        loaded,
+                        ..
+                    } = &field.kind
+                    else {
+                        return None;
+                    };
+                    if !*loaded {
+                        return None;
+                    }
+                    filter_choices(options, query).into_iter().next().cloned()
+                });
+                if let Some(choice) = choice {
+                    return self.update(Message::ChoicePicked(id, index, choice));
+                }
+                self.update(Message::ChoiceClose(id, index))
+            }
+            Message::ChoiceClose(id, index) => {
+                if let Some(prompt) = self.popups.get_mut(&id) {
+                    if let Some(field) = prompt.fields.get_mut(index) {
+                        if let FieldKind::Menu { open, .. } = &mut field.kind {
+                            *open = false;
+                        }
+                    }
+                }
+                Task::none()
+            }
+            Message::ChoicePicked(id, index, choice) => {
+                if let Some(prompt) = self.popups.get_mut(&id) {
+                    if let Some(field) = prompt.fields.get_mut(index) {
+                        field.value = choice.value.clone();
+                        if let FieldKind::Menu {
+                            options,
+                            picked,
+                            open,
+                            query,
+                            ..
+                        } = &mut field.kind
+                        {
+                            *picked = options
+                                .iter()
+                                .position(|item| item.value == choice.value);
+                            *open = false;
+                            query.clear();
+                        }
+                    }
+                }
+                Task::none()
+            }
+            Message::Catalog(id, catalog) => {
+                self.apply_catalog(id, catalog);
+                Task::none()
+            }
+            Message::PickKey(id) => {
+                Task::perform(pick_key_file(), move |result| {
+                    Message::KeyFile(id, result)
+                })
+            }
+            Message::KeyFile(id, result) => {
+                match result {
+                    Ok(None) => {}
+                    Ok(Some(text)) => {
+                        if let Some(prompt) = self.popups.get_mut(&id) {
+                            if let Some(field) = prompt
+                                .fields
+                                .iter_mut()
+                                .find(|field| field.label == "public key")
+                            {
+                                field.value = text;
+                            }
+                        }
+                    }
+                    Err(err) => self.fail_popup(id, err),
+                }
+                Task::none()
+            }
+            Message::DismissPopup(id) => self.dismiss_popup(id),
+            Message::PromptSubmit(id) => self.submit_prompt(id),
+            Message::CommandDone(id, result) => {
+                // A dismissed popup drops the result so the main window stays.
+                if self.popups.remove(&id).is_none() {
+                    self.return_to.remove(&id);
+                    return Task::none();
+                }
+                self.return_to.remove(&id);
+                let error = result.is_err();
+                let line = match result {
+                    Ok(line) => line,
+                    Err(err) => err,
+                };
+                self.remember(line, error);
+                window::close(id)
+            }
+            Message::PopupOpened(_id) => Task::none(),
+            Message::WindowClosed(id) => {
+                if id == self.main {
+                    return iced::exit();
+                }
+                self.dismiss_closed_popup(id);
+                Task::none()
+            }
+            Message::PaneResized(event) => {
+                apply_pane_resize(&mut self.panes, event.split, event.ratio);
+                Task::none()
+            }
+            Message::WindowWidth(id, width) => {
+                if id == self.main && width > 1.0 {
+                    self.window_width = width;
                 }
                 Task::none()
             }
@@ -391,6 +708,372 @@ impl App {
         self.server.and_then(|index| self.servers.get(index))
     }
 
+    fn selected_key(&self) -> Option<&KeyRow> {
+        self.key.and_then(|index| self.keys.get(index))
+    }
+
+    fn selected_zone(&self) -> Option<&ZoneListRow> {
+        self.zone.and_then(|index| self.zones.get(index))
+    }
+
+    fn open_command(&mut self, label: &'static str) -> Task<Message> {
+        let server = self.selected_server().cloned();
+        let key = self.selected_key().cloned();
+        let zone = self.selected_zone().cloned();
+        let need_server = matches!(
+            label,
+            "On" | "Off" | "Reboot" | "Rebuild" | "Terminate" | "Cancel"
+        );
+        if need_server && server.is_none() {
+            self.remember("Select a server first", true);
+            return Task::none();
+        }
+        if matches!(label, "Update" | "Delete") && key.is_none() {
+            self.remember("Select an SSH key first", true);
+            return Task::none();
+        }
+        if matches!(
+            label,
+            "Delete zone" | "New record" | "Update record" | "Delete record"
+        ) && zone.is_none()
+        {
+            self.remember("Select a zone first", true);
+            return Task::none();
+        }
+        let prompt = match label {
+            "On" | "Off" | "Reboot" => {
+                let server = server.unwrap();
+                let verb = match label {
+                    "On" => "on",
+                    "Off" => "off",
+                    _ => "reboot",
+                };
+                DeskPrompt {
+                    title: format!("{label}  {}", server.fqdn),
+                    submit: label,
+                    fields: vec![prompt_field("force", "")],
+                    error: String::new(),
+                    action: DeskAction::Power {
+                        verb,
+                        mbpkgid: server.mbpkgid,
+                        is_virtual: server.kind == "virtual",
+                    },
+                }
+            }
+            "Create server" => build_server_prompt(
+                "Create server",
+                "Create server",
+                DeskAction::CreateServer,
+            ),
+            "Rebuild" => {
+                let server = server.unwrap();
+                build_server_prompt(
+                    format!("Rebuild  {}", server.fqdn),
+                    "Rebuild",
+                    DeskAction::Rebuild {
+                        mbpkgid: server.mbpkgid,
+                        fqdn: server.fqdn.clone(),
+                    },
+                )
+            }
+            "Terminate" => {
+                let server = server.unwrap();
+                DeskPrompt {
+                    title: format!("Terminate  {}", server.fqdn),
+                    submit: "Terminate",
+                    fields: vec![prompt_field("hostname", "")],
+                    error: String::new(),
+                    action: DeskAction::DeleteServer {
+                        mbpkgid: server.mbpkgid,
+                        fqdn: server.fqdn,
+                    },
+                }
+            }
+            "Cancel" => {
+                let server = server.unwrap();
+                DeskPrompt {
+                    title: format!("Cancel  {}", server.fqdn),
+                    submit: "Cancel package",
+                    fields: vec![
+                        prompt_field("hostname", ""),
+                        menu_field(
+                            "cancel_type",
+                            [
+                                "Immediate",
+                                "End of Billing Period",
+                            ]
+                            .into_iter()
+                            .map(|value| Choice {
+                                label: value.to_string(),
+                                value: value.to_string(),
+                            })
+                            .collect(),
+                            false,
+                        ),
+                        menu_field(
+                            "agree",
+                            vec![Choice {
+                                label: "I understand that my server and its data will be destroyed.".into(),
+                                value: "true".into(),
+                            }],
+                            false,
+                        ),
+                    ],
+                    error: String::new(),
+                    action: DeskAction::CancelServer {
+                        mbpkgid: server.mbpkgid,
+                        fqdn: server.fqdn,
+                    },
+                }
+            }
+            "New key" => build_prompt(
+                "New key",
+                "New key",
+                &["name", "public key"],
+                DeskAction::NewKey,
+            ),
+            "Update" => {
+                let key = key.unwrap();
+                DeskPrompt {
+                    title: format!("Update  {}", key.name),
+                    submit: "Update",
+                    fields: vec![
+                        prompt_field("name", &key.name),
+                        prompt_field("public key", ""),
+                    ],
+                    error: String::new(),
+                    action: DeskAction::UpdateKey { id: key.id },
+                }
+            }
+            "Delete" => {
+                let key = key.unwrap();
+                DeskPrompt {
+                    title: format!("Delete  {}", key.name),
+                    submit: "Delete",
+                    fields: Vec::new(),
+                    error: String::new(),
+                    action: DeskAction::DeleteKey {
+                        id: key.id,
+                        name: key.name,
+                    },
+                }
+            }
+            "New zone" => DeskPrompt {
+                title: "New zone".into(),
+                submit: "New zone",
+                fields: vec![
+                    prompt_field("name", ""),
+                    prompt_field("type", "NATIVE"),
+                    prompt_field("ip", ""),
+                ],
+                error: String::new(),
+                action: DeskAction::CreateZone,
+            },
+            "Delete zone" => {
+                let zone = zone.unwrap();
+                DeskPrompt {
+                    title: format!("Delete zone  {}", zone.name),
+                    submit: "Delete zone",
+                    fields: Vec::new(),
+                    error: String::new(),
+                    action: DeskAction::DeleteZone {
+                        id: zone.id,
+                        name: zone.name,
+                    },
+                }
+            }
+            "New record" => {
+                let zone = zone.unwrap();
+                record_prompt(
+                    format!("New record  {}", zone.name),
+                    "New record",
+                    false,
+                    DeskAction::CreateRecord {
+                        domain_id: i64::from(zone.id),
+                        zone: zone.name.clone(),
+                    },
+                )
+            }
+            "Update record" => {
+                let zone = zone.unwrap();
+                record_prompt(
+                    format!("Update record  {}", zone.name),
+                    "Update record",
+                    true,
+                    DeskAction::UpdateRecord {
+                        domain_id: i64::from(zone.id),
+                        zone: zone.name.clone(),
+                    },
+                )
+            }
+            "Delete record" => {
+                let zone = zone.unwrap();
+                DeskPrompt {
+                    title: format!("Delete record  {}", zone.name),
+                    submit: "Delete record",
+                    fields: vec![prompt_field("id", "")],
+                    error: String::new(),
+                    action: DeskAction::DeleteRecord { zone: zone.name },
+                }
+            }
+            _ => return Task::none(),
+        };
+        self.open_popup(prompt)
+    }
+
+    fn open_popup(&mut self, prompt: DeskPrompt) -> Task<Message> {
+        let load = matches!(
+            prompt.action,
+            DeskAction::CreateServer | DeskAction::Rebuild { .. }
+        );
+        let place = self.capture_place();
+        let (id, open) = window::open(popup_window(prompt.fields.len()));
+        self.popups.insert(id, prompt);
+        self.return_to.insert(id, place);
+        let opened = open.map(Message::PopupOpened);
+        if load {
+            if let Some(client) = self.client.clone() {
+                return Task::batch([
+                    opened,
+                    Task::perform(load_catalog(client), move |catalog| {
+                        Message::Catalog(id, catalog)
+                    }),
+                ]);
+            }
+        }
+        opened
+    }
+
+    fn apply_catalog(&mut self, id: window::Id, catalog: Catalog) {
+        let Some(prompt) = self.popups.get_mut(&id) else {
+            return;
+        };
+        if !catalog.errors.is_empty() {
+            prompt.error = catalog.errors.join("  ");
+        }
+        for field in &mut prompt.fields {
+            let options = match field.label.as_str() {
+                "plan" => catalog.plans.clone(),
+                "location" => catalog.locations.clone(),
+                "image" => catalog.images.clone(),
+                "ssh key" => catalog.keys.clone(),
+                _ => continue,
+            };
+            field.kind = FieldKind::Menu {
+                options,
+                picked: None,
+                free_text: false,
+                open: false,
+                query: String::new(),
+                loaded: true,
+            };
+            field.value.clear();
+        }
+    }
+
+    fn capture_place(&self) -> Place {
+        let split = match self.panes.layout() {
+            pane_grid::Node::Split { ratio, .. } => *ratio,
+            pane_grid::Node::Pane(_) => 0.42,
+        };
+        Place {
+            tab: self.tab,
+            pane: self.pane,
+            server: self.server,
+            key: self.key,
+            location: self.location,
+            zone: self.zone,
+            split,
+            banner: self.banner.clone(),
+            banner_error: self.banner_error,
+        }
+    }
+
+    fn restore_place(&mut self, place: Place) {
+        restore_navigation(
+            &mut self.tab,
+            &mut self.pane,
+            &mut self.server,
+            &mut self.key,
+            &mut self.location,
+            &mut self.zone,
+            &mut self.banner,
+            &mut self.banner_error,
+            &mut self.panes,
+            &place,
+        );
+    }
+
+    fn dismiss_popup(&mut self, id: window::Id) -> Task<Message> {
+        if id == self.main || self.popups.remove(&id).is_none() {
+            return Task::none();
+        }
+        if let Some(place) = self.return_to.remove(&id) {
+            self.restore_place(place);
+        }
+        window::close(id)
+    }
+
+    fn dismiss_closed_popup(&mut self, id: window::Id) {
+        let was_open = self.popups.remove(&id).is_some();
+        let place = self.return_to.remove(&id);
+        if was_open {
+            if let Some(place) = place {
+                self.restore_place(place);
+            }
+        }
+    }
+
+    fn submit_prompt(&mut self, id: window::Id) -> Task<Message> {
+        let Some(prompt) = self.popups.get(&id).cloned() else {
+            return Task::none();
+        };
+        if let DeskAction::DeleteRecord { zone } = &prompt.action {
+            let record_id = match required_u32(prompt_val(&prompt, "id"), "id") {
+                Ok(record_id) => record_id,
+                Err(err) => {
+                    self.fail_popup(id, err);
+                    return Task::none();
+                }
+            };
+            self.popups.insert(
+                id,
+                DeskPrompt {
+                    title: format!("Delete record {record_id} in {zone}"),
+                    submit: "Delete record",
+                    fields: Vec::new(),
+                    error: String::new(),
+                    action: DeskAction::ConfirmDeleteRecord {
+                        id: record_id,
+                        name: record_id.to_string(),
+                        zone: zone.clone(),
+                    },
+                },
+            );
+            return Task::none();
+        }
+        let Some(client) = self.client.clone() else {
+            self.fail_popup(id, "API client is not ready".into());
+            return Task::none();
+        };
+        let fields = prompt
+            .fields
+            .iter()
+            .map(|field| (field.label.clone(), field.value.clone()))
+            .collect();
+        let action = prompt.action;
+        Task::perform(run_action(client, action, fields), move |result| {
+            Message::CommandDone(id, result)
+        })
+    }
+
+    fn fail_popup(&mut self, id: window::Id, err: String) {
+        self.remember(err.clone(), true);
+        if let Some(prompt) = self.popups.get_mut(&id) {
+            prompt.error = err;
+        }
+    }
+
     fn fetch<T, F, Fut>(
         &self, load: F, wrap: fn(Result<T, String>) -> Message,
     ) -> Task<Message>
@@ -405,212 +1088,266 @@ impl App {
         Task::perform(load(client), wrap)
     }
 
-    fn view(&self) -> Element<'_, Message> {
-        let tabs = row(TabId::ALL.map(|tab| {
-            button(text(tab.label()))
-                .on_press(Message::Tab(tab))
-                .into()
-        }))
-        .spacing(8);
-        let commands = command_row(self.tab);
+    fn view(&self, window: window::Id) -> Element<'_, Message> {
+        if window != self.main {
+            return match self.popups.get(&window) {
+                Some(prompt) => popup_view(window, prompt),
+                None => container(column![])
+                    .width(Length::Fill)
+                    .height(Length::Fill)
+                    .style(window_style)
+                    .into(),
+            };
+        }
         let body = match self.tab {
             TabId::Servers => self.servers_view(),
             TabId::SshKeys => self.keys_view(),
             TabId::Locations => self.locations_view(),
             TabId::Dns => self.zones_view(),
             TabId::Account => self.account_view(),
+            TabId::Logs => self.logs_view(),
         };
-        let banner = if self.banner.is_empty() {
-            text(format!("api  {}", self.host))
+        let (status, error) = if self.banner.is_empty() {
+            (format!("api  {}", self.host), false)
         } else {
-            text(self.banner.clone())
+            (self.banner.clone(), self.banner_error)
         };
-        container(column![tabs, commands, body, banner].spacing(8).padding(8))
-            .width(Length::Fill)
-            .height(Length::Fill)
-            .into()
-    }
-
-    fn servers_view(&self) -> Element<'_, Message> {
-        let mut list = column![text("mbpkgid  fqdn  kind  state")].spacing(2);
-        for (index, server) in self.servers.iter().enumerate() {
-            list = list.push(
-                button(text(format!(
-                    "{}  {}  {}  {}",
-                    server.mbpkgid, server.fqdn, server.kind, server.state
-                )))
-                .on_press(Message::Server(index)),
-            );
+        let mut page = column![header_bar(self.tab), horizontal_rule(1)].spacing(0);
+        if let Some(commands) = command_strip(self.tab, self.window_width) {
+            page = page.push(commands).push(horizontal_rule(1));
         }
-        if self.servers.is_empty() {
-            list = list.push(text("none"));
-        }
-        let detail = match self.selected_server() {
-            Some(server) => server_detail(server),
-            None => column![text("Select a server")].into(),
-        };
-        let panes = row(PaneId::ALL.map(|pane| {
-            button(text(pane.label()))
-                .on_press(Message::Pane(pane))
-                .into()
-        }))
-        .spacing(8);
-        let lines = match self.pane {
-            PaneId::Jobs => &self.jobs,
-            PaneId::Address => &self.addresses,
-            PaneId::Bandwidth => &self.bandwidth,
-        };
-        let mut pane_body = column![text(self.pane.header())].spacing(2);
-        if lines.is_empty() {
-            pane_body = pane_body.push(text("none"));
-        }
-        for line in lines {
-            pane_body = pane_body.push(text(line.clone()));
-        }
-        row![
-            scrollable(list).width(Length::FillPortion(1)),
-            scrollable(
-                column![detail, panes, pane_body]
-                    .spacing(8)
-                    .width(Length::Fill)
-            )
-            .width(Length::FillPortion(1)),
-        ]
-        .spacing(12)
+        container(
+            page.push(body)
+                .push(horizontal_rule(1))
+                .push(status_bar(status, error))
+                .height(Length::Fill),
+        )
+        .width(Length::Fill)
         .height(Length::Fill)
+        .style(window_style)
         .into()
     }
 
+    fn servers_view(&self) -> Element<'_, Message> {
+        let id_w = Length::Fixed(76.0);
+        let name_w = Length::Fill;
+        let kind_w = Length::Fixed(84.0);
+        let state_w = Length::Fixed(92.0);
+        let mut list = column![].spacing(0);
+        for (index, server) in self.servers.iter().enumerate() {
+            list = list.push(record(
+                vec![
+                    (server.mbpkgid.to_string(), id_w),
+                    (server.fqdn.clone(), name_w),
+                    (server.kind.to_string(), kind_w),
+                    (server.state.clone(), state_w),
+                ],
+                self.server == Some(index),
+                Message::Server(index),
+            ));
+        }
+        if self.servers.is_empty() {
+            list = list.push(placeholder("none"));
+        }
+        let detail = match self.selected_server() {
+            Some(server) => column![server_detail(server), pane_switch(self)]
+                .spacing(18)
+                .width(Length::Fill)
+                .into(),
+            None => placeholder("Select a server"),
+        };
+        split_panes(
+            &self.panes,
+            side_list(
+                &[
+                    ("mbpkgid", id_w),
+                    ("fqdn", name_w),
+                    ("kind", kind_w),
+                    ("state", state_w),
+                ],
+                list,
+            ),
+            detail,
+        )
+    }
+
     fn keys_view(&self) -> Element<'_, Message> {
-        let mut list = column![text("name  id")].spacing(2);
+        let name_w = Length::Fill;
+        let id_w = Length::Fixed(72.0);
+        let mut list = column![].spacing(0);
         for (index, key) in self.keys.iter().enumerate() {
-            list = list.push(
-                button(text(format!("{}  {}", key.name, key.id)))
-                    .on_press(Message::Key(index)),
-            );
+            list = list.push(record(
+                vec![
+                    (key.name.clone(), name_w),
+                    (key.id.to_string(), id_w),
+                ],
+                self.key == Some(index),
+                Message::Key(index),
+            ));
         }
         if self.keys.is_empty() {
-            list = list.push(text("none"));
+            list = list.push(placeholder("none"));
         }
         let detail = if let Some(key) = self.key.and_then(|index| self.keys.get(index))
         {
             column![
-                text(key.name.clone()),
-                text(format!("ssh key {}", key.id)),
+                title_block(&key.name, &format!("ssh key {}", key.id)),
                 field("name", &key.name),
                 field("id", &key.id.to_string()),
                 field("fingerprint", &short_fingerprint(&key.fingerprint)),
             ]
-            .spacing(2)
+            .spacing(10)
+            .into()
         } else {
-            column![text("SSH keys")]
+            title_block("SSH keys", "")
         };
-        row![
-            scrollable(list).width(Length::FillPortion(1)),
-            scrollable(detail).width(Length::FillPortion(1)),
-        ]
-        .height(Length::Fill)
-        .into()
+        split_panes(
+            &self.panes,
+            side_list(&[("name", name_w), ("id", id_w)], list),
+            detail,
+        )
     }
 
     fn locations_view(&self) -> Element<'_, Message> {
-        let mut list = column![text("id  name  continent")].spacing(2);
+        let id_w = Length::Fixed(56.0);
+        let name_w = Length::Fill;
+        let continent_w = Length::Fixed(110.0);
+        let mut list = column![].spacing(0);
         for (index, row) in self.locations.iter().enumerate() {
-            list = list.push(
-                button(text(format!(
-                    "{}  {}  {}",
-                    row.id, row.name, row.continent
-                )))
-                .on_press(Message::Location(index)),
-            );
+            list = list.push(record(
+                vec![
+                    (row.id.to_string(), id_w),
+                    (row.name.clone(), name_w),
+                    (row.continent.clone(), continent_w),
+                ],
+                self.location == Some(index),
+                Message::Location(index),
+            ));
         }
         if self.locations.is_empty() {
-            list = list.push(text("none"));
+            list = list.push(placeholder("none"));
         }
-        let detail = self
+        let detail: Element<'_, Message> = self
             .location_detail
             .as_ref()
-            .map(detail_column)
+            .map(|detail| detail_column(detail).into())
             .unwrap_or_else(|| {
                 self.location
                     .and_then(|index| self.locations.get(index))
                     .map(|row| {
                         column![
-                            text(row.name.clone()),
-                            text(format!("location {}", row.id)),
+                            title_block(&row.name, &format!("location {}", row.id)),
                             field("id", &row.id.to_string()),
                             field("name", &row.name),
                             field("iata", &row.iata),
                             field("continent", &row.continent),
                         ]
-                        .spacing(2)
+                        .spacing(10)
+                        .into()
                     })
-                    .unwrap_or_else(|| column![text("Select a row")])
+                    .unwrap_or_else(|| placeholder("Select a row"))
             });
-        row![
-            scrollable(list).width(Length::FillPortion(1)),
-            scrollable(detail).width(Length::FillPortion(1)),
-        ]
-        .height(Length::Fill)
-        .into()
+        split_panes(
+            &self.panes,
+            side_list(
+                &[
+                    ("id", id_w),
+                    ("name", name_w),
+                    ("continent", continent_w),
+                ],
+                list,
+            ),
+            detail,
+        )
     }
 
     fn zones_view(&self) -> Element<'_, Message> {
-        let mut list = column![text("id  name  type")].spacing(2);
+        let id_w = Length::Fixed(56.0);
+        let name_w = Length::Fill;
+        let type_w = Length::Fixed(88.0);
+        let mut list = column![].spacing(0);
         for (index, row) in self.zones.iter().enumerate() {
-            list = list.push(
-                button(text(format!(
-                    "{}  {}  {}",
-                    row.id, row.name, row.zone_type
-                )))
-                .on_press(Message::Zone(index)),
-            );
+            list = list.push(record(
+                vec![
+                    (row.id.to_string(), id_w),
+                    (row.name.clone(), name_w),
+                    (row.zone_type.clone(), type_w),
+                ],
+                self.zone == Some(index),
+                Message::Zone(index),
+            ));
         }
         if self.zones.is_empty() {
-            list = list.push(text("none"));
+            list = list.push(placeholder("none"));
         }
-        let detail = self
+        let detail: Element<'_, Message> = self
             .zone_detail
             .as_ref()
-            .map(detail_column)
+            .map(|detail| detail_column(detail).into())
             .unwrap_or_else(|| {
                 self.zone
                     .and_then(|index| self.zones.get(index))
                     .map(|row| {
                         column![
-                            text(row.name.clone()),
-                            text(format!("zone {}", row.id)),
+                            title_block(&row.name, &format!("zone {}", row.id)),
                             field("id", &row.id.to_string()),
                             field("name", &row.name),
                             field("type", &row.zone_type),
                         ]
-                        .spacing(2)
+                        .spacing(10)
+                        .into()
                     })
-                    .unwrap_or_else(|| column![text("Select a row")])
+                    .unwrap_or_else(|| placeholder("Select a row"))
             });
-        row![
-            scrollable(list).width(Length::FillPortion(1)),
-            scrollable(detail).width(Length::FillPortion(1)),
-        ]
-        .height(Length::Fill)
-        .into()
+        split_panes(
+            &self.panes,
+            side_list(
+                &[("id", id_w), ("name", name_w), ("type", type_w)],
+                list,
+            ),
+            detail,
+        )
     }
 
     fn account_view(&self) -> Element<'_, Message> {
-        scrollable(
-            self.account
-                .as_ref()
-                .map(detail_column)
-                .unwrap_or_else(|| {
-                    column![text("Account"), text("account")].spacing(2)
-                }),
+        let detail: Element<'_, Message> = self
+            .account
+            .as_ref()
+            .map(|detail| detail_column(detail).into())
+            .unwrap_or_else(|| title_block("Account", "account"));
+        pane_scroll(detail)
+            .style(canvas_style)
+            .into()
+    }
+
+    fn logs_view(&self) -> Element<'_, Message> {
+        let mut lines = column![].spacing(4);
+        if self.log.is_empty() {
+            lines = lines.push(text("none").size(13).style(hint));
+        }
+        for line in &self.log {
+            let style = if line.error { alarm } else { ok_ink };
+            lines = lines.push(text(line.text.clone()).size(13).style(style));
+        }
+        container(
+            scrollable(container(lines).padding(16).width(Length::Fill))
+                .width(Length::Fill)
+                .height(Length::Fill)
+                .anchor_bottom()
+                .direction(iced::widget::scrollable::Direction::Vertical(
+                    iced::widget::scrollable::Scrollbar::new()
+                        .width(10)
+                        .scroller_width(10),
+                )),
         )
+        .width(Length::Fill)
         .height(Length::Fill)
+        .style(canvas_style)
         .into()
     }
 }
 
-fn command_row(tab: TabId) -> Element<'static, Message> {
+fn command_strip(tab: TabId, width: f32) -> Option<Element<'static, Message>> {
     let labels: &[&str] = match tab {
         TabId::Servers => &[
             "Create server",
@@ -629,19 +1366,47 @@ fn command_row(tab: TabId) -> Element<'static, Message> {
             "Update record",
             "Delete record",
         ],
-        TabId::Locations | TabId::Account => &[],
+        TabId::Locations | TabId::Account | TabId::Logs => &[],
     };
-    row(labels
-        .iter()
-        .map(|label| button(text(*label)).into()))
-    .spacing(8)
+    if labels.is_empty() {
+        return None;
+    }
+    Some(
+        container(wrap_commands(labels, width))
+            .padding([8.0, 16.0])
+            .width(Length::Fill)
+            .style(bar_style)
+            .into(),
+    )
+}
+
+fn wrap_commands(labels: &[&'static str], width: f32) -> Element<'static, Message> {
+    let room = (width - 32.0).max(160.0);
+    let mut lines: Vec<Vec<&'static str>> = vec![Vec::new()];
+    let mut used = 0.0;
+    for label in labels {
+        let button_width = (label.len() as f32) * 8.0 + 36.0;
+        if used > 0.0 && used + button_width > room {
+            lines.push(Vec::new());
+            used = 0.0;
+        }
+        lines.last_mut().unwrap().push(*label);
+        used += button_width + 8.0;
+    }
+    column(
+        lines.into_iter().map(|line| {
+            row(line.into_iter().map(command_button))
+                .spacing(8)
+                .into()
+        }),
+    )
+    .spacing(6)
     .into()
 }
 
 fn server_detail(server: &DeskServer) -> Element<'_, Message> {
     let mut lines = column![
-        text(server.fqdn.clone()),
-        text(format!("server {}", server.mbpkgid)),
+        title_block(&server.fqdn, &format!("server {}", server.mbpkgid)),
         field("fqdn", &server.fqdn),
         field("mbpkgid", &server.mbpkgid.to_string()),
         field(
@@ -653,18 +1418,24 @@ fn server_detail(server: &DeskServer) -> Element<'_, Message> {
         field("ip", &server.ip),
         field("location", &server.location),
     ]
-    .spacing(2);
-    if !server.uptime.is_empty() {
-        lines = lines.push(field("uptime", &server.uptime));
-    }
-    if !server.ipv6.is_empty() {
-        lines = lines.push(field("ipv6", &server.ipv6));
-    }
-    if !server.cpu.is_empty() {
-        lines = lines.push(field("cpu", &server.cpu));
-    }
-    if !server.ram.is_empty() {
-        lines = lines.push(field("ram", &server.ram));
+    .spacing(10);
+    if server.kind == "virtual" {
+        if !server.uptime.is_empty() {
+            lines = lines.push(field("uptime", &server.uptime));
+        }
+        if !server.ipv6.is_empty() {
+            lines = lines.push(field("ipv6", &server.ipv6));
+        }
+    } else {
+        if !server.cpu.is_empty() {
+            lines = lines.push(field("cpu", &server.cpu));
+        }
+        if !server.ram.is_empty() {
+            lines = lines.push(field("ram", &server.ram));
+        }
+        if !server.ipv6.is_empty() {
+            lines = lines.push(field("ipv6", &server.ipv6));
+        }
     }
     let os = operating_system(server.os_name.as_str(), server.os_id);
     if !os.is_empty() {
@@ -683,22 +1454,40 @@ fn operating_system(name: &str, id: Option<u32>) -> String {
 }
 
 fn field(label: &str, value: &str) -> Element<'static, Message> {
-    text(format!("{label}  {value}")).into()
+    row![
+        detail_label(label)
+            .width(Length::Fixed(168.0))
+            .style(hint),
+        detail_value(value).width(Length::Fill),
+    ]
+    .spacing(24)
+    .padding([8.0, 0.0])
+    .align_y(alignment::Vertical::Center)
+    .into()
 }
 
 fn detail_column(detail: &Detail) -> iced::widget::Column<'_, Message> {
-    let mut lines = column![
-        text(detail.title.clone()),
-        text(detail.subtitle.clone()),
-    ]
-    .spacing(2);
+    let mut lines = column![title_block(&detail.title, &detail.subtitle)].spacing(10);
     for (label, value) in &detail.fields {
         lines = lines.push(field(label, value));
     }
     for (title, rows) in &detail.sections {
-        lines = lines.push(text(title.clone()));
+        lines = lines.push(
+            container(
+                detail_label(&title)
+                    .size(13)
+                    .font(detail_emphasis())
+                    .style(section_label),
+            )
+                .padding(iced::Padding {
+                    top: 16.0,
+                    right: 0.0,
+                    bottom: 6.0,
+                    left: 0.0,
+                }),
+        );
         for row in rows {
-            lines = lines.push(text(row.clone()));
+            lines = lines.push(value_row(row));
         }
     }
     lines
@@ -837,10 +1626,12 @@ async fn load_server_panes(
         .map(|rows| {
             rows.iter()
                 .map(|job| {
-                    format!(
-                        "{}  {}  {}  {}",
-                        job.id, job.ts_insert, job.status, job.command
-                    )
+                    vec![
+                        job.id.to_string(),
+                        job.ts_insert.to_string(),
+                        job.status.to_string(),
+                        job.command.clone(),
+                    ]
                 })
                 .collect()
         })
@@ -860,7 +1651,9 @@ async fn load_server_panes(
     bandwidth.sort_by(|left, right| left.date.cmp(&right.date));
     let bandwidth = bandwidth
         .iter()
-        .map(|row| format!("{}  rx {}  tx {}", row.date, row.rx, row.tx))
+        .map(|row| {
+            vec![row.date.clone(), row.rx.to_string(), row.tx.to_string()]
+        })
         .collect();
     Ok(PaneData {
         mbpkgid,
@@ -873,13 +1666,14 @@ async fn load_server_panes(
 
 fn address_line(
     kind: &str, ip: &str, netmask: &str, gateway: &str, reverse: &str,
-) -> String {
-    let mut line = format!("{kind}  {ip}  {netmask}  {gateway}");
-    if !reverse.is_empty() {
-        line.push_str("  ");
-        line.push_str(reverse);
-    }
-    line
+) -> Vec<String> {
+    vec![
+        kind.to_string(),
+        ip.to_string(),
+        netmask.to_string(),
+        gateway.to_string(),
+        reverse.to_string(),
+    ]
 }
 
 async fn load_keys(client: Arc<NaClient>) -> Result<Vec<KeyRow>, String> {
@@ -1085,4 +1879,2014 @@ async fn load_account(client: Arc<NaClient>) -> Result<Detail, String> {
         fields,
         sections,
     })
+}
+
+fn appearance(_state: &App, theme: &Theme) -> iced::application::Appearance {
+    let palette = theme.extended_palette();
+    iced::application::Appearance {
+        background_color: palette.background.base.color,
+        text_color: palette.background.base.text,
+    }
+}
+
+fn scheme_stream() -> impl Stream<Item = Message> {
+    iced::stream::channel(16, |mut output| async move {
+        let (tx, rx) = std::sync::mpsc::channel();
+        std::thread::spawn(move || watch_theme(tx));
+        let mut rx = Some(rx);
+        while let Some(receiver) = rx.take() {
+            let joined = tokio::task::spawn_blocking(move || match receiver.recv() {
+                Ok(theme) => Some((theme, receiver)),
+                Err(_) => None,
+            })
+            .await;
+            let Ok(Some((theme, receiver))) = joined else {
+                break;
+            };
+            rx = Some(receiver);
+            if output.send(Message::Scheme(theme)).await.is_err() {
+                break;
+            }
+        }
+    })
+}
+
+fn watch_theme(tx: std::sync::mpsc::Sender<Theme>) {
+    if tx.send(system_theme()).is_err() {
+        return;
+    }
+    match dark_light::subscribe() {
+        Ok(watcher) => {
+            for _mode in watcher.iter() {
+                if tx.send(system_theme()).is_err() {
+                    break;
+                }
+            }
+        }
+        Err(_) => {
+            let mut last = system_theme();
+            loop {
+                std::thread::sleep(std::time::Duration::from_secs(2));
+                let next = system_theme();
+                if next != last {
+                    last = next.clone();
+                    if tx.send(next).is_err() {
+                        break;
+                    }
+                }
+            }
+        }
+    }
+}
+
+fn header_bar(selected: TabId) -> Element<'static, Message> {
+    let tabs = row(TabId::ALL.map(|tab| {
+        segment(tab.label(), tab == selected, Message::Tab(tab), false)
+    }))
+    .spacing(1);
+    container(
+        row![text("rnadesk").size(16).font(emphasis()), tabs]
+            .spacing(18)
+            .align_y(alignment::Vertical::Center),
+    )
+    .padding([10, 16])
+    .width(Length::Fill)
+    .style(bar_style)
+    .into()
+}
+
+fn status_bar(status: String, error: bool) -> Element<'static, Message> {
+    let line = text(status).size(13).style(if error { alarm } else { hint });
+    container(line)
+        .padding([7, 16])
+        .width(Length::Fill)
+        .style(bar_style)
+        .into()
+}
+
+fn segment(
+    label: &'static str, selected: bool, on_press: Message, compact: bool,
+) -> Element<'static, Message> {
+    let padding = if compact { [4.0, 12.0] } else { [6.0, 14.0] };
+    button(text(label).size(if compact { 13 } else { 14 }))
+        .padding(padding)
+        .on_press(on_press)
+        .style(move |theme, status| segment_style(theme, status, selected))
+        .into()
+}
+
+fn command_button(label: &'static str) -> Element<'static, Message> {
+    button(text(label).size(13))
+        .padding([6.0, 12.0])
+        .on_press(Message::Command(label))
+        .style(toolbar_style)
+        .into()
+}
+
+fn emphasis() -> Font {
+    Font {
+        weight: Weight::Semibold,
+        ..Font::DEFAULT
+    }
+}
+
+/// Proportional interface face for the detail pane. Ubuntu 26.04 draws
+/// desktop text in Ubuntu Sans. Property rows use this, not a monospace face.
+fn detail_font() -> Font {
+    Font {
+        family: Family::Name("Ubuntu Sans"),
+        ..Font::DEFAULT
+    }
+}
+
+fn detail_emphasis() -> Font {
+    Font {
+        weight: Weight::Semibold,
+        ..detail_font()
+    }
+}
+
+fn detail_label(content: impl AsRef<str>) -> iced::widget::Text<'static> {
+    text(content.as_ref().to_string())
+        .font(detail_font())
+        .size(13)
+        .line_height(1.35)
+        .shaping(iced::advanced::text::Shaping::Advanced)
+}
+
+fn detail_value(content: impl AsRef<str>) -> iced::widget::Text<'static> {
+    text(content.as_ref().to_string())
+        .font(detail_font())
+        .size(14)
+        .line_height(1.45)
+        .shaping(iced::advanced::text::Shaping::Advanced)
+}
+
+fn title_block(title: &str, subtitle: &str) -> Element<'static, Message> {
+    let mut block = column![
+        text(title.to_string())
+            .size(22)
+            .line_height(1.2)
+            .font(detail_emphasis())
+            .shaping(iced::advanced::text::Shaping::Advanced)
+    ]
+    .spacing(6)
+    .padding(iced::Padding {
+        top: 0.0,
+        right: 0.0,
+        bottom: 10.0,
+        left: 0.0,
+    });
+    if !subtitle.is_empty() {
+        block = block.push(detail_label(subtitle).style(hint));
+    }
+    block.into()
+}
+
+fn placeholder(label: &'static str) -> Element<'static, Message> {
+    container(text(label).size(14).style(hint))
+        .padding([12, 12])
+        .into()
+}
+
+fn heading(cells: &[(&str, Length)]) -> Element<'static, Message> {
+    row(cells.iter().map(|(label, width)| {
+        text((*label).to_string())
+            .size(12)
+            .width(*width)
+            .style(hint)
+            .into()
+    }))
+    .spacing(10)
+    .padding([8.0, 12.0])
+    .align_y(alignment::Vertical::Center)
+    .into()
+}
+
+fn side_list<'a>(
+    cells: &[(&str, Length)], list: iced::widget::Column<'a, Message>,
+) -> Element<'a, Message> {
+    container(
+        column![
+            heading(cells),
+            scrollable(list.width(Length::Fill))
+                .width(Length::Fill)
+                .height(Length::Fill)
+                .direction(iced::widget::scrollable::Direction::Vertical(
+                    iced::widget::scrollable::Scrollbar::new().width(10).scroller_width(10),
+                )),
+        ]
+        .spacing(0)
+        .width(Length::Fill)
+        .height(Length::Fill),
+    )
+    .width(Length::Fill)
+    .height(Length::Fill)
+    .style(sidebar_style)
+    .into()
+}
+
+fn record(
+    parts: Vec<(String, Length)>, selected: bool, on_press: Message,
+) -> Element<'static, Message> {
+    button(
+        row(parts.into_iter().map(|(value, width)| {
+            text(value).size(13).width(width).into()
+        }))
+        .spacing(10)
+        .align_y(alignment::Vertical::Center),
+    )
+    .width(Length::Fill)
+    .padding([8, 12])
+    .on_press(on_press)
+    .style(move |theme, status| row_style(theme, status, selected))
+    .into()
+}
+
+fn pane_switch(app: &App) -> Element<'_, Message> {
+    let switcher = row(PaneId::ALL.map(|pane| {
+        segment(pane.label(), app.pane == pane, Message::Pane(pane), true)
+    }))
+    .spacing(1);
+    let (headers, lines): (&[&str], &[Vec<String>]) = match app.pane {
+        PaneId::Jobs => (
+            &["id", "inserted", "status", "command"],
+            app.jobs.as_slice(),
+        ),
+        PaneId::Address => (
+            &["kind", "ip", "netmask", "gateway", "reverse"],
+            app.addresses.as_slice(),
+        ),
+        PaneId::Bandwidth => (&["date", "rx", "tx"], app.bandwidth.as_slice()),
+    };
+    let header = row(headers.iter().map(|label| {
+        detail_label(*label)
+            .size(12)
+            .width(Length::Fill)
+            .style(hint)
+            .into()
+    }))
+    .spacing(20)
+    .padding([4.0, 0.0]);
+    let mut body = column![header].spacing(2);
+    if lines.is_empty() {
+        body = body.push(detail_value("none").style(hint));
+    }
+    for line in lines {
+        body = body.push(
+            row(line.iter().map(|cell| {
+                detail_value(cell.clone()).width(Length::Fill).into()
+            }))
+            .spacing(20)
+            .padding([6.0, 0.0])
+            .align_y(alignment::Vertical::Center),
+        );
+    }
+    column![switcher, body].spacing(18).into()
+}
+
+fn value_row(line: &str) -> Element<'static, Message> {
+    let cells: Vec<&str> = line.split("  ").filter(|cell| !cell.is_empty()).collect();
+    if cells.len() < 2 {
+        return detail_value(line).into();
+    }
+    row(cells.into_iter().map(|cell| {
+        detail_value(cell).width(Length::Fill).into()
+    }))
+    .spacing(20)
+    .padding([6.0, 0.0])
+    .align_y(alignment::Vertical::Center)
+    .into()
+}
+
+fn hint(theme: &Theme) -> iced::widget::text::Style {
+    let palette = theme.extended_palette();
+    iced::widget::text::Style {
+        color: Some(palette.background.base.text.scale_alpha(0.68)),
+    }
+}
+
+fn alarm(theme: &Theme) -> iced::widget::text::Style {
+    let palette = theme.extended_palette();
+    iced::widget::text::Style {
+        color: Some(palette.danger.base.color),
+    }
+}
+
+fn ok_ink(theme: &Theme) -> iced::widget::text::Style {
+    let palette = theme.extended_palette();
+    iced::widget::text::Style {
+        color: Some(palette.success.base.color),
+    }
+}
+
+fn section_label(theme: &Theme) -> iced::widget::text::Style {
+    let palette = theme.extended_palette();
+    iced::widget::text::Style {
+        color: Some(palette.primary.base.color),
+    }
+}
+
+fn segment_style(
+    theme: &Theme, status: ButtonStatus, selected: bool,
+) -> button_style::Style {
+    let palette = theme.extended_palette();
+    let pair = if selected {
+        palette.primary.strong
+    } else {
+        match status {
+            ButtonStatus::Hovered | ButtonStatus::Pressed => palette.background.strong,
+            ButtonStatus::Active | ButtonStatus::Disabled => palette.background.base,
+        }
+    };
+    button_style::Style {
+        background: Some(Background::Color(pair.color)),
+        text_color: pair.text,
+        border: Border {
+            color: palette.background.strong.color,
+            width: 1.0,
+            radius: 4.0.into(),
+        },
+        ..button_style::Style::default()
+    }
+}
+
+fn toolbar_style(theme: &Theme, status: ButtonStatus) -> button_style::Style {
+    let palette = theme.extended_palette();
+    let pair = match status {
+        ButtonStatus::Hovered | ButtonStatus::Pressed => palette.secondary.strong,
+        ButtonStatus::Active | ButtonStatus::Disabled => palette.secondary.base,
+    };
+    button_style::Style {
+        background: Some(Background::Color(pair.color)),
+        text_color: pair.text,
+        border: Border {
+            color: palette.background.strong.color,
+            width: 1.0,
+            radius: 4.0.into(),
+        },
+        ..button_style::Style::default()
+    }
+}
+
+fn row_style(theme: &Theme, status: ButtonStatus, selected: bool) -> button_style::Style {
+    let palette = theme.extended_palette();
+    if selected {
+        return button_style::Style {
+            background: Some(Background::Color(palette.primary.weak.color)),
+            text_color: palette.primary.weak.text,
+            border: border::rounded(0),
+            ..button_style::Style::default()
+        };
+    }
+    let (background, text_color) = match status {
+        ButtonStatus::Hovered | ButtonStatus::Pressed => (
+            Some(Background::Color(palette.background.strong.color)),
+            palette.background.strong.text,
+        ),
+        ButtonStatus::Active | ButtonStatus::Disabled => {
+            (None, palette.background.weak.text)
+        }
+    };
+    button_style::Style {
+        background,
+        text_color,
+        border: border::rounded(0),
+        ..button_style::Style::default()
+    }
+}
+
+fn desk_panes(ratio: f32) -> pane_grid::State<Side> {
+    pane_grid::State::with_configuration(pane_grid::Configuration::Split {
+        axis: pane_grid::Axis::Vertical,
+        ratio,
+        a: Box::new(pane_grid::Configuration::Pane(Side::List)),
+        b: Box::new(pane_grid::Configuration::Pane(Side::Detail)),
+    })
+}
+
+fn apply_pane_resize(
+    panes: &mut pane_grid::State<Side>, split: pane_grid::Split, ratio: f32,
+) {
+    panes.resize(split, ratio.clamp(0.18, 0.82));
+}
+
+fn restore_navigation(
+    tab: &mut TabId, pane: &mut PaneId, server: &mut Option<usize>,
+    key: &mut Option<usize>, location: &mut Option<usize>,
+    zone: &mut Option<usize>, banner: &mut String, banner_error: &mut bool,
+    panes: &mut pane_grid::State<Side>, place: &Place,
+) {
+    *tab = place.tab;
+    *pane = place.pane;
+    *server = place.server;
+    *key = place.key;
+    *location = place.location;
+    *zone = place.zone;
+    *banner = place.banner.clone();
+    *banner_error = place.banner_error;
+    let split = match panes.layout() {
+        pane_grid::Node::Split { id, .. } => Some(*id),
+        pane_grid::Node::Pane(_) => None,
+    };
+    if let Some(split) = split {
+        apply_pane_resize(panes, split, place.split);
+    }
+}
+
+/// Side-by-side panes. `PaneGrid` keeps the pointer resize going after the
+/// cursor leaves the divider, and `apply_pane_resize` stores the ratio.
+fn split_panes<'a>(
+    panes: &'a pane_grid::State<Side>, list: Element<'a, Message>,
+    detail: Element<'a, Message>,
+) -> Element<'a, Message> {
+    let slots = std::cell::RefCell::new((Some(list), Some(detail)));
+    let grid = pane_grid::PaneGrid::new(panes, |_pane, side, _maximized| {
+        let mut slots = slots.borrow_mut();
+        let body = match side {
+            Side::List => slots.0.take(),
+            Side::Detail => slots.1.take(),
+        }
+        .unwrap_or_else(|| placeholder("none"));
+        let body: Element<'_, Message> = match side {
+            Side::List => body,
+            Side::Detail => detail_frame(body).into(),
+        };
+        let style = match side {
+            Side::List => sidebar_style,
+            Side::Detail => canvas_style,
+        };
+        pane_grid::Content::new(body).style(style)
+    })
+    .width(Length::Fill)
+    .height(Length::Fill)
+    .spacing(8)
+    .on_resize(10, Message::PaneResized);
+    container(grid)
+        .width(Length::Fill)
+        .height(Length::Fill)
+        .style(bar_style)
+        .into()
+}
+
+fn pane_scroll<'a>(
+    content: Element<'a, Message>,
+) -> container::Container<'a, Message> {
+    detail_frame(content)
+}
+
+fn detail_frame<'a>(
+    content: Element<'a, Message>,
+) -> container::Container<'a, Message> {
+    container(
+        scrollable(
+            container(content)
+                .padding(iced::Padding {
+                    top: 22.0,
+                    right: 20.0,
+                    bottom: 28.0,
+                    left: 36.0,
+                })
+                .width(Length::Fill),
+        )
+        .width(Length::Fill)
+        .height(Length::Fill)
+        .direction(iced::widget::scrollable::Direction::Vertical(
+            iced::widget::scrollable::Scrollbar::new().width(10).scroller_width(10),
+        )),
+    )
+    .width(Length::Fill)
+    .height(Length::Fill)
+}
+
+fn window_style(theme: &Theme) -> container::Style {
+    let palette = theme.extended_palette();
+    container::Style {
+        background: Some(palette.background.base.color.into()),
+        text_color: Some(palette.background.base.text),
+        ..container::Style::default()
+    }
+}
+
+fn bar_style(theme: &Theme) -> container::Style {
+    let palette = theme.extended_palette();
+    container::Style {
+        background: Some(palette.background.weak.color.into()),
+        text_color: Some(palette.background.weak.text),
+        ..container::Style::default()
+    }
+}
+
+fn sidebar_style(theme: &Theme) -> container::Style {
+    bar_style(theme)
+}
+
+fn canvas_style(theme: &Theme) -> container::Style {
+    window_style(theme)
+}
+
+/// Light or dark from the desktop preference.
+///
+/// On Linux, `prefer-dark` and `prefer-light` from
+/// `gsettings get org.gnome.desktop.interface color-scheme` win. `default`
+/// follows `dark_light::detect`, which reads the XDG portal key
+/// `org.freedesktop.appearance` `color-scheme` (`1` dark, `2` light, `0` no
+/// preference). On macOS that call reads `AppleInterfaceStyle`. On Windows
+/// it reads `AppsUseLightTheme`. Portal value `0` is no preference, which
+/// libadwaita and `prefers-color-scheme` treat as light.
+fn system_theme() -> Theme {
+    #[cfg(target_os = "linux")]
+    if let Some(mode) = gnome_color_scheme() {
+        return theme_for(mode);
+    }
+    theme_for(dark_light::detect().unwrap_or(dark_light::Mode::Unspecified))
+}
+
+fn theme_for(mode: dark_light::Mode) -> Theme {
+    match mode {
+        dark_light::Mode::Dark => Theme::Dark,
+        dark_light::Mode::Light | dark_light::Mode::Unspecified => Theme::Light,
+    }
+}
+
+/// Explicit libadwaita / GNOME color scheme. `default` returns `None` so the
+/// caller follows the portal.
+#[cfg(target_os = "linux")]
+fn gnome_color_scheme() -> Option<dark_light::Mode> {
+    match gsettings("org.gnome.desktop.interface", "color-scheme").as_deref() {
+        Some("prefer-dark") => Some(dark_light::Mode::Dark),
+        Some("prefer-light") => Some(dark_light::Mode::Light),
+        _ => None,
+    }
+}
+
+#[cfg(target_os = "linux")]
+fn gsettings(schema: &str, key: &str) -> Option<String> {
+    let output = std::process::Command::new("gsettings")
+        .args(["get", schema, key])
+        .stdin(std::process::Stdio::null())
+        .stderr(std::process::Stdio::null())
+        .output()
+        .ok()?;
+    if !output.status.success() {
+        return None;
+    }
+    let text = String::from_utf8(output.stdout).ok()?;
+    Some(text.trim().trim_matches('\'').to_string())
+}
+
+
+fn escape_event(
+    event: event::Event, _status: event::Status, window: window::Id,
+) -> Option<Message> {
+    match event {
+        event::Event::Keyboard(iced::keyboard::Event::KeyPressed {
+            key: iced::keyboard::Key::Named(iced::keyboard::key::Named::Escape),
+            ..
+        }) => Some(Message::DismissPopup(window)),
+        _ => None,
+    }
+}
+
+fn window_width_event(
+    event: event::Event, _status: event::Status, window: window::Id,
+) -> Option<Message> {
+    match event {
+        event::Event::Window(window::Event::Resized(size)) => {
+            Some(Message::WindowWidth(window, size.width))
+        }
+        event::Event::Window(window::Event::Opened { size, .. }) => {
+            Some(Message::WindowWidth(window, size.width))
+        }
+        _ => None,
+    }
+}
+
+fn main_window() -> window::Settings {
+    window::Settings {
+        size: iced::Size::new(1120.0, 720.0),
+        position: window::Position::Centered,
+        min_size: Some(iced::Size::new(720.0, 480.0)),
+        exit_on_close_request: true,
+        ..window::Settings::default()
+    }
+}
+
+fn popup_window(fields: usize) -> window::Settings {
+    let height = (200.0 + fields as f32 * 72.0).clamp(220.0, 680.0);
+    window::Settings {
+        size: iced::Size::new(560.0, height),
+        position: window::Position::Centered,
+        min_size: Some(iced::Size::new(420.0, 200.0)),
+        resizable: true,
+        exit_on_close_request: true,
+        ..window::Settings::default()
+    }
+}
+
+/// Main-window navigation captured when a popup opens.
+#[derive(Clone, Debug, PartialEq)]
+struct Place {
+    tab: TabId,
+    pane: PaneId,
+    server: Option<usize>,
+    key: Option<usize>,
+    location: Option<usize>,
+    zone: Option<usize>,
+    split: f32,
+    banner: String,
+    banner_error: bool,
+}
+
+#[derive(Clone, Debug)]
+struct DeskPrompt {
+    title: String,
+    submit: &'static str,
+    fields: Vec<PromptField>,
+    error: String,
+    action: DeskAction,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+struct Choice {
+    label: String,
+    value: String,
+}
+
+impl std::fmt::Display for Choice {
+    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        formatter.write_str(&self.label)
+    }
+}
+
+#[derive(Clone, Debug)]
+enum FieldKind {
+    Text,
+    /// `value` is what the API receives. Typing filters the menu.
+    /// `free_text` also keeps the typed string, for record types rnatui
+    /// lets the operator enter beyond the named set.
+    Menu {
+        options: Vec<Choice>,
+        picked: Option<usize>,
+        free_text: bool,
+        open: bool,
+        query: String,
+        /// False until a catalog response fills plan, location, image, or ssh key.
+        loaded: bool,
+    },
+}
+
+#[derive(Clone, Debug)]
+struct PromptField {
+    label: String,
+    value: String,
+    kind: FieldKind,
+}
+
+#[derive(Clone, Debug)]
+struct Catalog {
+    plans: Vec<Choice>,
+    images: Vec<Choice>,
+    locations: Vec<Choice>,
+    keys: Vec<Choice>,
+    errors: Vec<String>,
+}
+
+#[derive(Clone, Debug)]
+enum DeskAction {
+    Power {
+        verb: &'static str,
+        mbpkgid: u32,
+        is_virtual: bool,
+    },
+    CreateServer,
+    Rebuild { mbpkgid: u32, fqdn: String },
+    DeleteServer { mbpkgid: u32, fqdn: String },
+    CancelServer { mbpkgid: u32, fqdn: String },
+    NewKey,
+    UpdateKey { id: u32 },
+    DeleteKey { id: u32, name: String },
+    CreateZone,
+    DeleteZone { id: u32, name: String },
+    CreateRecord { domain_id: i64, zone: String },
+    UpdateRecord { domain_id: i64, zone: String },
+    DeleteRecord { zone: String },
+    ConfirmDeleteRecord { id: u32, name: String, zone: String },
+}
+
+fn prompt_field(label: &str, value: &str) -> PromptField {
+    PromptField {
+        label: label.to_string(),
+        value: value.to_string(),
+        kind: FieldKind::Text,
+    }
+}
+
+fn menu_field(label: &str, options: Vec<Choice>, free_text: bool) -> PromptField {
+    menu_field_at(label, options, free_text, true)
+}
+
+fn catalog_menu(label: &str) -> PromptField {
+    menu_field_at(label, Vec::new(), false, false)
+}
+
+fn menu_field_at(
+    label: &str, options: Vec<Choice>, free_text: bool, loaded: bool,
+) -> PromptField {
+    PromptField {
+        label: label.to_string(),
+        value: String::new(),
+        kind: FieldKind::Menu {
+            options,
+            picked: None,
+            free_text,
+            open: false,
+            query: String::new(),
+            loaded,
+        },
+    }
+}
+
+fn build_server_prompt(
+    title: impl Into<String>, submit: &'static str, action: DeskAction,
+) -> DeskPrompt {
+    DeskPrompt {
+        title: title.into(),
+        submit,
+        fields: vec![
+            prompt_field("fqdn", ""),
+            catalog_menu("plan"),
+            catalog_menu("location"),
+            catalog_menu("image"),
+            catalog_menu("ssh key"),
+        ],
+        error: String::new(),
+        action,
+    }
+}
+
+fn record_type_menu() -> PromptField {
+    menu_field(
+        "type",
+        ["A", "AAAA", "CNAME", "MX", "TXT"]
+            .into_iter()
+            .map(|value| Choice {
+                label: value.to_string(),
+                value: value.to_string(),
+            })
+            .collect(),
+        true,
+    )
+}
+
+fn record_prompt(
+    title: impl Into<String>, submit: &'static str, with_id: bool,
+    action: DeskAction,
+) -> DeskPrompt {
+    let mut fields = Vec::new();
+    if with_id {
+        fields.push(prompt_field("id", ""));
+    }
+    fields.extend([
+        prompt_field("name", ""),
+        record_type_menu(),
+        prompt_field("content", ""),
+        prompt_field("ttl", ""),
+        prompt_field("prio", ""),
+    ]);
+    DeskPrompt {
+        title: title.into(),
+        submit,
+        fields,
+        error: String::new(),
+        action,
+    }
+}
+
+fn build_prompt(
+    title: impl Into<String>, submit: &'static str, labels: &[&str],
+    action: DeskAction,
+) -> DeskPrompt {
+    DeskPrompt {
+        title: title.into(),
+        submit,
+        fields: labels
+            .iter()
+            .map(|label| prompt_field(label, ""))
+            .collect(),
+        error: String::new(),
+        action,
+    }
+}
+
+fn popup_view(id: window::Id, prompt: &DeskPrompt) -> Element<'_, Message> {
+    let mut form =
+        column![text(prompt.title.clone()).size(18).font(emphasis())].spacing(8);
+    if !prompt.error.is_empty() {
+        form = form.push(text(prompt.error.clone()).size(13).style(alarm));
+    }
+    for (index, field) in prompt.fields.iter().enumerate() {
+        form = form.push(text(field.label.clone()).size(13).style(hint));
+        if matches!(prompt.action, DeskAction::NewKey) && field.label == "public key"
+        {
+            form = form.push(
+                button(text("Choose key file").size(13))
+                    .padding([6.0, 12.0])
+                    .on_press(Message::PickKey(id))
+                    .style(button_style::secondary),
+            );
+        }
+        form = form.push(field_control(id, index, field));
+    }
+    form = form.push(
+        row![
+            button(text(prompt.submit).size(13))
+                .padding([6.0, 12.0])
+                .on_press(Message::PromptSubmit(id))
+                .style(button_style::primary),
+            button(text("Cancel").size(13))
+                .padding([6.0, 12.0])
+                .on_press(Message::DismissPopup(id))
+                .style(button_style::secondary),
+        ]
+        .spacing(8),
+    );
+    container(
+        scrollable(
+            container(form).padding(16).width(Length::Fill),
+        )
+        .width(Length::Fill)
+        .height(Length::Fill)
+        .direction(iced::widget::scrollable::Direction::Vertical(
+            iced::widget::scrollable::Scrollbar::new()
+                .width(10)
+                .scroller_width(10),
+        )),
+    )
+    .width(Length::Fill)
+    .height(Length::Fill)
+    .style(window_style)
+    .into()
+}
+
+fn field_control(
+    id: window::Id, index: usize, field: &PromptField,
+) -> Element<'_, Message> {
+    let FieldKind::Menu {
+        options,
+        open,
+        query,
+        loaded,
+        ..
+    } = &field.kind
+    else {
+        return text_input(&field.label, &field.value)
+            .on_input(move |value| Message::PromptInput(id, index, value))
+            .on_submit(Message::PromptSubmit(id))
+            .padding(8)
+            .width(Length::Fill)
+            .into();
+    };
+    if !*open {
+        return button(text(format!("{}  v", menu_caption(field))).size(13))
+            .on_press(Message::ChoiceOpen(id, index))
+            .padding(8)
+            .width(Length::Fill)
+            .style(choice_button)
+            .into();
+    }
+    let rows = menu_rows(id, index, options, query, *loaded);
+    let control = text_input("Search", query)
+        .id(choice_input_id(id, index))
+        .on_input(move |text| Message::ChoiceQuery(id, index, text))
+        .on_submit(Message::ChoiceAccept(id, index))
+        .padding(8)
+        .width(Length::Fill)
+        .into();
+    DropDown {
+        control,
+        rows,
+        on_close: Message::ChoiceClose(id, index),
+    }
+    .into()
+}
+
+fn choice_input_id(
+    id: window::Id, index: usize,
+) -> iced::widget::text_input::Id {
+    iced::widget::text_input::Id::new(format!("choice-{id}-{index}"))
+}
+
+fn menu_caption(field: &PromptField) -> String {
+    let FieldKind::Menu {
+        options,
+        picked,
+        free_text,
+        loaded,
+        ..
+    } = &field.kind
+    else {
+        return field.value.clone();
+    };
+    if let Some(index) = *picked {
+        if let Some(choice) = options.get(index) {
+            return choice.label.clone();
+        }
+    }
+    if *free_text && !field.value.is_empty() {
+        return field.value.clone();
+    }
+    if !*loaded {
+        return "loading".to_string();
+    }
+    if options.is_empty() {
+        return "none".to_string();
+    }
+    "choose".to_string()
+}
+
+fn menu_rows(
+    id: window::Id, index: usize, options: &[Choice], query: &str, loaded: bool,
+) -> Vec<(String, Option<Message>)> {
+    if !loaded {
+        return vec![("loading".into(), None)];
+    }
+    let filtered = filter_choices(options, query);
+    if filtered.is_empty() {
+        return vec![("none".into(), None)];
+    }
+    filtered
+        .into_iter()
+        .map(|choice| {
+            (
+                choice.label.clone(),
+                Some(Message::ChoicePicked(id, index, choice.clone())),
+            )
+        })
+        .collect()
+}
+
+fn filter_choices<'a>(options: &'a [Choice], query: &str) -> Vec<&'a Choice> {
+    let query = query.trim().to_lowercase();
+    if query.is_empty() {
+        return options.iter().collect();
+    }
+    options
+        .iter()
+        .filter(|choice| {
+            choice.label.to_lowercase().contains(&query)
+                || choice.value.to_lowercase().contains(&query)
+        })
+        .collect()
+}
+
+/// One menu row, including its padding. The overlay uses this to decide
+/// whether the list fits under the field.
+const MENU_ROW: f32 = 34.0;
+const MENU_MARGIN: f32 = 4.0;
+
+/// Place a menu inside the popup. A list that would pass the bottom opens
+/// upward when that side has room, and otherwise uses whichever side is
+/// taller. A list that would pass the right edge shifts left.
+fn place_menu(
+    anchor: Rectangle, window: Size, content_height: f32, menu_width: f32,
+) -> Rectangle {
+    let margin = MENU_MARGIN;
+    let mut width = menu_width.max(anchor.width);
+    let right = (window.width - margin).max(margin);
+    let mut x = anchor.x;
+    if x + width > right {
+        x = (right - width).max(margin);
+    }
+    if x + width > right {
+        width = (right - x).max(0.0);
+    }
+    let bottom = (window.height - margin).max(margin);
+    let below = anchor.y + anchor.height;
+    let space_below = (bottom - below).max(0.0);
+    let space_above = (anchor.y - margin).max(0.0);
+    let content_height = content_height.max(0.0);
+    let (mut y, mut height) = if content_height <= space_below {
+        (below, content_height)
+    } else if content_height <= space_above {
+        (anchor.y - content_height, content_height)
+    } else if space_below >= space_above {
+        (below, space_below)
+    } else {
+        (anchor.y - space_above, space_above)
+    };
+    if y < margin {
+        y = margin;
+    }
+    if y + height > bottom {
+        height = (bottom - y).max(0.0);
+    }
+    Rectangle {
+        x,
+        y,
+        width,
+        height,
+    }
+}
+
+fn choice_button(theme: &Theme, status: ButtonStatus) -> button_style::Style {
+    let palette = theme.extended_palette();
+    let border_color = match status {
+        ButtonStatus::Hovered | ButtonStatus::Pressed => palette.primary.strong.color,
+        ButtonStatus::Active | ButtonStatus::Disabled => {
+            palette.background.strong.color
+        }
+    };
+    button_style::Style {
+        background: Some(Background::Color(palette.background.base.color)),
+        text_color: palette.background.base.text,
+        border: Border {
+            color: border_color,
+            width: 1.0,
+            radius: 2.0.into(),
+        },
+        ..button_style::Style::default()
+    }
+}
+
+fn menu_row_style(theme: &Theme, status: ButtonStatus) -> button_style::Style {
+    let palette = theme.extended_palette();
+    let pair = match status {
+        ButtonStatus::Hovered | ButtonStatus::Pressed => palette.primary.weak,
+        ButtonStatus::Active | ButtonStatus::Disabled => palette.background.base,
+    };
+    button_style::Style {
+        background: Some(Background::Color(pair.color)),
+        text_color: pair.text,
+        border: border::rounded(0),
+        ..button_style::Style::default()
+    }
+}
+
+fn menu_panel(theme: &Theme) -> container::Style {
+    let palette = theme.extended_palette();
+    container::Style {
+        background: Some(palette.background.base.color.into()),
+        text_color: Some(palette.background.base.text),
+        border: Border {
+            color: palette.background.strong.color,
+            width: 1.0,
+            radius: 4.0.into(),
+        },
+        ..container::Style::default()
+    }
+}
+
+/// Search field plus a scrollable option list drawn above the popup.
+///
+/// iced 0.13's combo box menu sizes itself to the space beside its left
+/// edge and can be clipped by the popup. This overlay measures the popup
+/// and moves the list so the whole menu stays inside that window.
+struct DropDown<'a, Message> {
+    control: Element<'a, Message>,
+    rows: Vec<(String, Option<Message>)>,
+    on_close: Message,
+}
+
+struct MenuState {
+    tree: Tree,
+}
+
+struct MenuOverlay<'a, Message> {
+    anchor: Rectangle,
+    content_height: f32,
+    list: Element<'static, Message>,
+    tree: &'a mut Tree,
+    on_close: Message,
+}
+
+impl<'a, Message> Widget<Message, Theme, iced::Renderer> for DropDown<'a, Message>
+where
+    Message: Clone + 'static,
+{
+    fn tag(&self) -> tree::Tag {
+        tree::Tag::of::<MenuState>()
+    }
+
+    fn state(&self) -> tree::State {
+        tree::State::new(MenuState {
+            tree: Tree::empty(),
+        })
+    }
+
+    fn children(&self) -> Vec<Tree> {
+        vec![Tree::new(&self.control)]
+    }
+
+    fn diff(&self, tree: &mut Tree) {
+        tree.diff_children(std::slice::from_ref(&self.control));
+    }
+
+    fn size(&self) -> Size<Length> {
+        self.control.as_widget().size()
+    }
+
+    fn layout(
+        &self, tree: &mut Tree, renderer: &iced::Renderer, limits: &layout::Limits,
+    ) -> layout::Node {
+        self.control
+            .as_widget()
+            .layout(&mut tree.children[0], renderer, limits)
+    }
+
+    fn operate(
+        &self, tree: &mut Tree, layout: layout::Layout<'_>,
+        renderer: &iced::Renderer,
+        operation: &mut dyn iced::advanced::widget::Operation,
+    ) {
+        self.control.as_widget().operate(
+            &mut tree.children[0],
+            layout,
+            renderer,
+            operation,
+        );
+    }
+
+    fn on_event(
+        &mut self, tree: &mut Tree, event: iced::Event, layout: layout::Layout<'_>,
+        cursor: mouse::Cursor, renderer: &iced::Renderer,
+        clipboard: &mut dyn iced::advanced::Clipboard,
+        shell: &mut iced::advanced::Shell<'_, Message>, viewport: &Rectangle,
+    ) -> event::Status {
+        self.control.as_widget_mut().on_event(
+            &mut tree.children[0],
+            event,
+            layout,
+            cursor,
+            renderer,
+            clipboard,
+            shell,
+            viewport,
+        )
+    }
+
+    fn mouse_interaction(
+        &self, tree: &Tree, layout: layout::Layout<'_>, cursor: mouse::Cursor,
+        viewport: &Rectangle, renderer: &iced::Renderer,
+    ) -> mouse::Interaction {
+        self.control.as_widget().mouse_interaction(
+            &tree.children[0],
+            layout,
+            cursor,
+            viewport,
+            renderer,
+        )
+    }
+
+    fn draw(
+        &self, tree: &Tree, renderer: &mut iced::Renderer, theme: &Theme,
+        style: &iced::advanced::renderer::Style, layout: layout::Layout<'_>,
+        cursor: mouse::Cursor, viewport: &Rectangle,
+    ) {
+        self.control.as_widget().draw(
+            &tree.children[0],
+            renderer,
+            theme,
+            style,
+            layout,
+            cursor,
+            viewport,
+        );
+    }
+
+    fn overlay<'b>(
+        &'b mut self, tree: &'b mut Tree, layout: layout::Layout<'_>,
+        _renderer: &iced::Renderer, translation: Vector,
+    ) -> Option<overlay::Element<'b, Message, Theme, iced::Renderer>> {
+        let list = menu_element(&self.rows);
+        let state = tree.state.downcast_mut::<MenuState>();
+        state.tree.diff(&list);
+        let bounds = layout.bounds();
+        let anchor = Rectangle {
+            x: bounds.x + translation.x,
+            y: bounds.y + translation.y,
+            width: bounds.width,
+            height: bounds.height,
+        };
+        Some(overlay::Element::new(Box::new(MenuOverlay {
+            anchor,
+            content_height: self.rows.len() as f32 * MENU_ROW,
+            list,
+            tree: &mut state.tree,
+            on_close: self.on_close.clone(),
+        })))
+    }
+}
+
+impl<'a, Message> From<DropDown<'a, Message>> for Element<'a, Message>
+where
+    Message: Clone + 'static,
+{
+    fn from(menu: DropDown<'a, Message>) -> Self {
+        Element::new(menu)
+    }
+}
+
+impl<'a, Message> Overlay<Message, Theme, iced::Renderer> for MenuOverlay<'a, Message>
+where
+    Message: Clone + 'static,
+{
+    fn layout(
+        &mut self, renderer: &iced::Renderer, bounds: Size,
+    ) -> layout::Node {
+        let place = place_menu(
+            self.anchor,
+            bounds,
+            self.content_height,
+            self.anchor.width,
+        );
+        let limits = layout::Limits::new(
+            Size::new(place.width, place.height),
+            Size::new(place.width, place.height),
+        );
+        let node = self.list.as_widget().layout(self.tree, renderer, &limits);
+        node.move_to(Point::new(place.x, place.y))
+    }
+
+    fn draw(
+        &self, renderer: &mut iced::Renderer, theme: &Theme,
+        style: &iced::advanced::renderer::Style, layout: layout::Layout<'_>,
+        cursor: mouse::Cursor,
+    ) {
+        self.list.as_widget().draw(
+            self.tree,
+            renderer,
+            theme,
+            style,
+            layout,
+            cursor,
+            &layout.bounds(),
+        );
+    }
+
+    fn on_event(
+        &mut self, event: iced::Event, layout: layout::Layout<'_>,
+        cursor: mouse::Cursor, renderer: &iced::Renderer,
+        clipboard: &mut dyn iced::advanced::Clipboard,
+        shell: &mut iced::advanced::Shell<'_, Message>,
+    ) -> event::Status {
+        let menu_bounds = layout.bounds();
+        let over_menu = cursor.is_over(menu_bounds);
+        let over_anchor = cursor
+            .position()
+            .is_some_and(|point| self.anchor.contains(point));
+        if let iced::Event::Mouse(mouse::Event::ButtonPressed(_)) = &event {
+            if !over_menu && !over_anchor {
+                shell.publish(self.on_close.clone());
+                return event::Status::Captured;
+            }
+        }
+        match &event {
+            iced::Event::Mouse(_) | iced::Event::Touch(_) => self
+                .list
+                .as_widget_mut()
+                .on_event(
+                    self.tree,
+                    event,
+                    layout,
+                    cursor,
+                    renderer,
+                    clipboard,
+                    shell,
+                    &menu_bounds,
+                ),
+            _ => event::Status::Ignored,
+        }
+    }
+
+    fn mouse_interaction(
+        &self, layout: layout::Layout<'_>, cursor: mouse::Cursor,
+        viewport: &Rectangle, renderer: &iced::Renderer,
+    ) -> mouse::Interaction {
+        self.list.as_widget().mouse_interaction(
+            self.tree, layout, cursor, viewport, renderer,
+        )
+    }
+}
+
+fn menu_element<Message: Clone + 'static>(
+    rows: &[(String, Option<Message>)],
+) -> Element<'static, Message> {
+    let mut list = column![].spacing(0).width(Length::Fill);
+    for (label, pick) in rows {
+        if let Some(message) = pick.clone() {
+            list = list.push(
+                button(text(label.clone()).size(13))
+                    .width(Length::Fill)
+                    .padding([8, 10])
+                    .on_press(message)
+                    .style(menu_row_style),
+            );
+        } else {
+            list = list.push(
+                container(text(label.clone()).size(13).style(hint))
+                    .width(Length::Fill)
+                    .padding([8, 10]),
+            );
+        }
+    }
+    container(
+        scrollable(list)
+            .width(Length::Fill)
+            .height(Length::Fill)
+            .direction(iced::widget::scrollable::Direction::Vertical(
+                iced::widget::scrollable::Scrollbar::new()
+                    .width(8)
+                    .scroller_width(8),
+            )),
+    )
+    .width(Length::Fill)
+    .height(Length::Fill)
+    .style(menu_panel)
+    .into()
+}
+
+fn listed<T>(
+    result: Result<Vec<T>, rnaapi::errors::NaApiError>,
+    choice: impl Fn(&T) -> Choice,
+) -> (Vec<Choice>, Option<String>) {
+    match result {
+        Ok(rows) => {
+            let mut options = rows.iter().map(choice).collect::<Vec<_>>();
+            options.sort_by(|left, right| {
+                left.label
+                    .cmp(&right.label)
+                    .then(left.value.cmp(&right.value))
+            });
+            (options, None)
+        }
+        Err(err) => (Vec::new(), Some(err.to_string())),
+    }
+}
+
+fn plan_choice(plan: &Plan) -> Choice {
+    let name = plan.plan.trim();
+    let value = if name.is_empty() {
+        plan.plan_id.to_string()
+    } else {
+        name.to_string()
+    };
+    let label = if plan.ram.trim().is_empty() {
+        value.clone()
+    } else {
+        format!("{value}  ram {}", plan.ram.trim())
+    };
+    Choice { label, value }
+}
+
+fn image_choice(image: &Image) -> Choice {
+    let name = image
+        .os
+        .as_deref()
+        .map(str::trim)
+        .filter(|text| !text.is_empty())
+        .or_else(|| {
+            image
+                .description
+                .as_deref()
+                .map(str::trim)
+                .filter(|text| !text.is_empty())
+        })
+        .unwrap_or("image");
+    Choice {
+        label: name.to_string(),
+        value: image.id.to_string(),
+    }
+}
+
+fn location_choice(row: &Location) -> Choice {
+    let name = row.name.trim();
+    let code = row.iata_code.trim();
+    let label = match (name.is_empty(), code.is_empty()) {
+        (false, false) => format!("{name}  {code}"),
+        (false, true) => name.to_string(),
+        (true, false) => code.to_string(),
+        (true, true) => format!("location {}", row.id),
+    };
+    Choice {
+        label,
+        value: row.id.to_string(),
+    }
+}
+
+fn key_choice(key: &SSHKeys) -> Choice {
+    let name = key.name.trim();
+    let label = if name.is_empty() {
+        "ssh key".to_string()
+    } else {
+        name.to_string()
+    };
+    Choice {
+        label,
+        value: key.id.to_string(),
+    }
+}
+
+async fn load_catalog(client: Arc<NaClient>) -> Catalog {
+    let client = client.as_ref();
+    let (plans, images, locations, keys) = tokio::join!(
+        Plan::list(client),
+        Image::list(client),
+        Location::list(client),
+        SSHKeys::list(client),
+    );
+    let (plans, plan_error) = listed(plans, plan_choice);
+    let (images, image_error) = listed(images, image_choice);
+    let (locations, location_error) = listed(locations, location_choice);
+    let (keys, key_error) = listed(keys, key_choice);
+    let errors = [plan_error, image_error, location_error, key_error]
+        .into_iter()
+        .flatten()
+        .collect();
+    Catalog {
+        plans,
+        images,
+        locations,
+        keys,
+        errors,
+    }
+}
+
+async fn pick_key_file() -> Result<Option<String>, String> {
+    let picked = tokio::task::spawn_blocking(|| {
+        rfd::FileDialog::new()
+            .set_title("SSH public key")
+            .pick_file()
+    })
+    .await
+    .map_err(|err| err.to_string())?;
+    let Some(path) = picked else {
+        return Ok(None);
+    };
+    let text = std::fs::read_to_string(&path).map_err(|err| err.to_string())?;
+    let text = text.trim().to_string();
+    if text.is_empty() {
+        return Err("public key file is empty".into());
+    }
+    Ok(Some(text))
+}
+
+fn prompt_val<'a>(prompt: &'a DeskPrompt, label: &str) -> &'a str {
+    prompt
+        .fields
+        .iter()
+        .find(|field| field.label == label)
+        .map(|field| field.value.as_str())
+        .unwrap_or("")
+}
+
+fn required_text(value: &str, label: &str) -> Result<String, String> {
+    let value = value.trim();
+    if value.is_empty() {
+        return Err(format!("{label} is required"));
+    }
+    Ok(value.to_string())
+}
+
+fn optional_text(value: &str) -> Option<String> {
+    let value = value.trim();
+    if value.is_empty() {
+        None
+    } else {
+        Some(value.to_string())
+    }
+}
+
+fn optional_i64(value: &str, label: &str) -> Result<Option<i64>, String> {
+    let value = value.trim();
+    if value.is_empty() {
+        return Ok(None);
+    }
+    value
+        .parse()
+        .map(Some)
+        .map_err(|_| format!("{label} must be a number"))
+}
+
+fn required_u32(value: &str, label: &str) -> Result<u32, String> {
+    let value = value.trim();
+    if value.is_empty() {
+        return Err(format!("{label} is required"));
+    }
+    value
+        .parse()
+        .map_err(|_| format!("{label} must be a number"))
+}
+
+async fn run_action(
+    client: Arc<NaClient>, action: DeskAction, fields: Vec<(String, String)>,
+) -> Result<String, String> {
+    let client = client.as_ref();
+    let val = |label: &str| {
+        fields
+            .iter()
+            .find(|(name, _)| name == label)
+            .map(|(_, value)| value.as_str())
+            .unwrap_or("")
+    };
+    match action {
+        DeskAction::Power {
+            verb,
+            mbpkgid,
+            is_virtual,
+        } => {
+            let force = match val("force").trim() {
+                "" => None,
+                "true" | "1" | "yes" => Some(true),
+                _ => Some(false),
+            };
+            if is_virtual {
+                let body = ServerPower { force };
+                let value = match verb {
+                    "on" => Server::start(client, mbpkgid, &body).await,
+                    "off" => Server::shutdown(client, mbpkgid, &body).await,
+                    _ => Server::reboot(client, mbpkgid, &body).await,
+                }
+                .map_err(|err| err.to_string())?;
+                Ok(format!("{verb}  {value}"))
+            } else {
+                let body = DedicatedAction {
+                    force,
+                    password: None,
+                };
+                let result = match verb {
+                    "on" => MetalServer::start(client, mbpkgid, &body).await,
+                    "off" => MetalServer::shutdown(client, mbpkgid, &body).await,
+                    _ => MetalServer::reboot(client, mbpkgid, &body).await,
+                };
+                result.map_err(|err| err.to_string())?;
+                Ok(format!("{verb}  {mbpkgid}"))
+            }
+        }
+        DeskAction::CreateServer => {
+            for label in ["fqdn", "plan", "location", "image", "ssh key"] {
+                if val(label).trim().is_empty() {
+                    return Err(format!("{label} is required"));
+                }
+            }
+            let created = Server::buy(
+                client,
+                &ServerBuildRequest {
+                    plan: optional_text(val("plan")),
+                    location: optional_i64(val("location"), "location")?,
+                    image: optional_i64(val("image"), "image")?,
+                    fqdn: optional_text(val("fqdn")),
+                    ssh_key_id: optional_i64(val("ssh key"), "ssh key")?,
+                    ..ServerBuildRequest::default()
+                },
+            )
+            .await
+            .map_err(|err| err.to_string())?;
+            Ok(format!("server created: mbpkgid {}", created.mbpkgid))
+        }
+        DeskAction::Rebuild { mbpkgid, fqdn } => {
+            let created = Server::rebuild(
+                client,
+                mbpkgid,
+                &ServerBuildRequest {
+                    plan: optional_text(val("plan")),
+                    location: optional_i64(val("location"), "location")?,
+                    image: optional_i64(val("image"), "image")?,
+                    fqdn: optional_text(val("fqdn")),
+                    ssh_key_id: optional_i64(val("ssh key"), "ssh key")?,
+                    ..ServerBuildRequest::default()
+                },
+            )
+            .await
+            .map_err(|err| err.to_string())?;
+            Ok(format!(
+                "server rebuilt: {fqdn} mbpkgid {}",
+                created.mbpkgid
+            ))
+        }
+        DeskAction::DeleteServer { mbpkgid, fqdn } => {
+            let typed = required_text(val("hostname"), "hostname")?;
+            if typed != fqdn.trim() {
+                return Err("hostname does not match".into());
+            }
+            Server::delete(client, mbpkgid, &DeleteServer::default())
+                .await
+                .map_err(|err| err.to_string())?;
+            Ok(format!("server deleted: {fqdn} mbpkgid {mbpkgid}"))
+        }
+        DeskAction::CancelServer { mbpkgid, fqdn } => {
+            let typed = required_text(val("hostname"), "hostname")?;
+            if typed != fqdn.trim() {
+                return Err("hostname does not match".into());
+            }
+            let cancel_type = required_text(val("cancel_type"), "cancel_type")?;
+            if cancel_type != "Immediate" && cancel_type != "End of Billing Period"
+            {
+                return Err("cancel_type is required".into());
+            }
+            if val("agree").trim() != "true" {
+                return Err(
+                    "I understand that my server and its data will be destroyed."
+                        .into(),
+                );
+            }
+            Package::cancel(
+                client,
+                &CancelPackage {
+                    mbpkgid: i64::from(mbpkgid),
+                    domu_package: None,
+                    comments: None,
+                    cancel_type,
+                    agree: true,
+                    password: None,
+                },
+            )
+            .await
+            .map_err(|err| err.to_string())?;
+            Ok(format!("package canceled: {fqdn} mbpkgid {mbpkgid}"))
+        }
+        DeskAction::NewKey => {
+            let name = required_text(val("name"), "name")?;
+            let ssh_key = required_text(val("public key"), "public key")?;
+            let created = SSHKeys::create(client, &SshKeyBody { name, ssh_key })
+                .await
+                .map_err(|err| err.to_string())?;
+            Ok(format!(
+                "ID: {}, Name: {}, Fingerprint: {}",
+                created.id, created.name, created.fingerprint
+            ))
+        }
+        DeskAction::UpdateKey { id } => {
+            let name = required_text(val("name"), "name")?;
+            let ssh_key = required_text(val("public key"), "public key")?;
+            let updated =
+                SSHKeys::update(client, id, &SshKeyBody { name, ssh_key })
+                    .await
+                    .map_err(|err| err.to_string())?;
+            Ok(format!("ssh key updated: {}", updated.name))
+        }
+        DeskAction::DeleteKey { id, name } => {
+            SSHKeys::delete(client, id)
+                .await
+                .map_err(|err| err.to_string())?;
+            Ok(format!("ssh key deleted: {name}"))
+        }
+        DeskAction::CreateZone => {
+            let name = required_text(val("name"), "name")?;
+            let zone_type =
+                optional_text(val("type")).unwrap_or_else(|| "NATIVE".into());
+            let zone = Zone::create(
+                client,
+                &ZoneBody {
+                    name,
+                    zone_type,
+                    ip: optional_text(val("ip")),
+                },
+            )
+            .await
+            .map_err(|err| err.to_string())?;
+            Ok(format!("zone created: {}", zone.name))
+        }
+        DeskAction::DeleteZone { id, name } => {
+            Zone::delete(client, id)
+                .await
+                .map_err(|err| err.to_string())?;
+            Ok(format!("zone deleted: {name}"))
+        }
+        DeskAction::CreateRecord { domain_id, zone } => {
+            let record = Record::create(
+                client,
+                &RecordBody {
+                    domain_id,
+                    name: optional_text(val("name")),
+                    record_type: required_text(val("type"), "type")?,
+                    record_content: required_text(val("content"), "content")?,
+                    ttl: optional_i64(val("ttl"), "ttl")?,
+                    prio: optional_i64(val("prio"), "prio")?,
+                },
+            )
+            .await
+            .map_err(|err| err.to_string())?;
+            Ok(format!(
+                "record created: {} {} in {zone}",
+                record.name, record.record_type
+            ))
+        }
+        DeskAction::UpdateRecord { domain_id, zone } => {
+            let id = i64::from(required_u32(val("id"), "id")?);
+            let record = Record::update(
+                client,
+                &RecordUpdate {
+                    id,
+                    domain_id,
+                    name: optional_text(val("name")),
+                    record_type: required_text(val("type"), "type")?,
+                    record_content: required_text(val("content"), "content")?,
+                    ttl: optional_i64(val("ttl"), "ttl")?,
+                    prio: optional_i64(val("prio"), "prio")?,
+                },
+            )
+            .await
+            .map_err(|err| err.to_string())?;
+            Ok(format!(
+                "record updated: {} {} in {zone}",
+                record.name, record.record_type
+            ))
+        }
+        DeskAction::DeleteRecord { .. } => Err("record id is required".into()),
+        DeskAction::ConfirmDeleteRecord { id, name, zone } => {
+            Record::delete(client, id)
+                .await
+                .map_err(|err| err.to_string())?;
+            Ok(format!("record deleted: {name} in {zone}"))
+        }
+    }
+}
+
+const LOG_KEEP: usize = 1000;
+
+fn push_log(log: &mut Vec<LogLine>, text: String, error: bool) -> String {
+    let flat = text.split_whitespace().collect::<Vec<_>>().join(" ");
+    if flat.is_empty() {
+        return String::new();
+    }
+    let text = if error || flat.chars().count() <= 160 {
+        flat
+    } else {
+        let mut out: String = flat.chars().take(159).collect();
+        out.push('…');
+        out
+    };
+    log.push(LogLine {
+        error,
+        text: text.clone(),
+    });
+    if log.len() > LOG_KEEP {
+        let extra = log.len() - LOG_KEEP;
+        log.drain(..extra);
+    }
+    text
+}
+
+fn loaded_line(plural: &str, count: usize) -> String {
+    let word = if count == 1 {
+        plural.trim_end_matches('s')
+    } else {
+        plural
+    };
+    format!("loaded {count} {word}")
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn vertical_split_drag_changes_pane_widths() {
+        let mut panes = desk_panes(0.42);
+        let split = match panes.layout() {
+            pane_grid::Node::Split {
+                id, axis, ratio, ..
+            } => {
+                assert_eq!(*axis, pane_grid::Axis::Vertical);
+                assert!((*ratio - 0.42).abs() < f32::EPSILON);
+                *id
+            }
+            pane_grid::Node::Pane(_) => panic!("expected a vertical split"),
+        };
+        let before = pane_widths(&panes);
+        apply_pane_resize(&mut panes, split, 0.70);
+        let after = pane_widths(&panes);
+        assert!(
+            after.0 > before.0,
+            "list pane did not grow: {before:?} -> {after:?}"
+        );
+        assert!(
+            after.1 < before.1,
+            "detail pane did not shrink: {before:?} -> {after:?}"
+        );
+        apply_pane_resize(&mut panes, split, 0.01);
+        assert!((split_ratio(&panes) - 0.18).abs() < 0.001);
+        apply_pane_resize(&mut panes, split, 0.99);
+        assert!((split_ratio(&panes) - 0.82).abs() < 0.001);
+    }
+
+    #[test]
+    fn cancel_restores_tab_row_pane_and_split() {
+        let mut panes = desk_panes(0.42);
+        let split = match panes.layout() {
+            pane_grid::Node::Split { id, .. } => *id,
+            pane_grid::Node::Pane(_) => panic!("expected a split"),
+        };
+        apply_pane_resize(&mut panes, split, 0.70);
+        let place = Place {
+            tab: TabId::Dns,
+            pane: PaneId::Bandwidth,
+            server: Some(4),
+            key: Some(1),
+            location: None,
+            zone: Some(2),
+            split: 0.42,
+            banner: "kept".into(),
+            banner_error: false,
+        };
+        let mut tab = TabId::Logs;
+        let mut pane = PaneId::Jobs;
+        let mut server = None;
+        let mut key = None;
+        let mut location = Some(9);
+        let mut zone = None;
+        let mut banner = String::from("drifted");
+        let mut banner_error = true;
+        restore_navigation(
+            &mut tab,
+            &mut pane,
+            &mut server,
+            &mut key,
+            &mut location,
+            &mut zone,
+            &mut banner,
+            &mut banner_error,
+            &mut panes,
+            &place,
+        );
+        assert_eq!(tab, TabId::Dns);
+        assert_eq!(pane, PaneId::Bandwidth);
+        assert_eq!(server, Some(4));
+        assert_eq!(key, Some(1));
+        assert_eq!(location, None);
+        assert_eq!(zone, Some(2));
+        assert_eq!(banner, "kept");
+        assert!(!banner_error);
+        assert!((split_ratio(&panes) - 0.42).abs() < 0.001);
+    }
+
+    #[test]
+    fn log_keeps_results_and_errors() {
+        let mut log = Vec::new();
+        push_log(&mut log, "loaded 2 servers".into(), false);
+        push_log(&mut log, "hostname does not match".into(), true);
+        assert_eq!(log.len(), 2);
+        assert!(!log[0].error);
+        assert_eq!(log[0].text, "loaded 2 servers");
+        assert!(log[1].error);
+        assert_eq!(log[1].text, "hostname does not match");
+    }
+
+    fn split_ratio(panes: &pane_grid::State<Side>) -> f32 {
+        match panes.layout() {
+            pane_grid::Node::Split { ratio, .. } => *ratio,
+            pane_grid::Node::Pane(_) => panic!("expected a split"),
+        }
+    }
+
+    #[test]
+    fn menu_opens_upward_when_it_would_pass_the_bottom() {
+        let anchor = Rectangle {
+            x: 16.0,
+            y: 300.0,
+            width: 200.0,
+            height: 32.0,
+        };
+        let placed = place_menu(anchor, Size::new(400.0, 400.0), 200.0, 200.0);
+        assert!((placed.y - 100.0).abs() < 0.01, "{}", placed.y);
+        assert!((placed.height - 200.0).abs() < 0.01);
+        assert!(placed.y + placed.height <= anchor.y + 0.01);
+    }
+
+    #[test]
+    fn menu_shifts_left_when_it_would_pass_the_right_edge() {
+        let anchor = Rectangle {
+            x: 150.0,
+            y: 40.0,
+            width: 80.0,
+            height: 32.0,
+        };
+        let placed = place_menu(anchor, Size::new(200.0, 400.0), 34.0, 80.0);
+        assert!(placed.x + placed.width <= 200.0 - MENU_MARGIN + 0.01);
+        assert!(placed.x < anchor.x);
+        assert!((placed.width - 80.0).abs() < 0.01);
+    }
+
+    #[test]
+    fn menu_shrinks_to_the_taller_side_when_neither_fits() {
+        let anchor = Rectangle {
+            x: 16.0,
+            y: 40.0,
+            width: 200.0,
+            height: 32.0,
+        };
+        let placed = place_menu(anchor, Size::new(400.0, 200.0), 300.0, 200.0);
+        let below = anchor.y + anchor.height;
+        assert!((placed.y - below).abs() < 0.01, "{}", placed.y);
+        assert!(placed.height < 300.0);
+        assert!(placed.y + placed.height <= 200.0 - MENU_MARGIN + 0.01);
+    }
+
+    #[test]
+    fn catalog_choices_keep_the_value_buy_sends() {
+        let plan = plan_choice(&Plan {
+            plan_id: 7,
+            plan: "VR1x2".into(),
+            ram: "2048".into(),
+            disk: "40".into(),
+            transfer: "1".into(),
+            price: "2".into(),
+            available: 1.0,
+        });
+        assert_eq!(plan.value, "VR1x2");
+        assert!(plan.label.contains("VR1x2"));
+        assert!(plan.label.contains("2048"));
+        assert!(!plan.value.contains("2048"));
+
+        let image = image_choice(&Image {
+            id: 55,
+            os: Some("Ubuntu 24.04".into()),
+            description: Some("linux".into()),
+            size: None,
+            subtype: None,
+            created: None,
+            category: None,
+            updated: None,
+            iso: None,
+            bits: None,
+            tech: None,
+            icon: None,
+            private: None,
+        });
+        assert_eq!(image.label, "Ubuntu 24.04");
+        assert_eq!(image.value, "55");
+
+        let location = location_choice(&Location {
+            id: 42,
+            name: "Ashburn".into(),
+            iata_code: "IAD".into(),
+            continent: "NA".into(),
+            flag: "us".into(),
+            latitude: "0".into(),
+            longitude: "0".into(),
+            disabled: 0,
+            status: Vec::new(),
+        });
+        assert_eq!(location.label, "Ashburn  IAD");
+        assert_eq!(location.value, "42");
+
+        let key = key_choice(&SSHKeys {
+            id: 12,
+            ssh_key: "ssh-ed25519 AAAA".into(),
+            fingerprint: "SHA256:ab".into(),
+            name: "laptop".into(),
+        });
+        assert_eq!(key.label, "laptop");
+        assert_eq!(key.value, "12");
+
+        let options = [
+            Choice {
+                label: "Ashburn  IAD".into(),
+                value: "42".into(),
+            },
+            Choice {
+                label: "Amsterdam  AMS".into(),
+                value: "7".into(),
+            },
+        ];
+        let filtered = filter_choices(&options, "iad");
+        assert_eq!(filtered.len(), 1);
+        assert_eq!(filtered[0].value, "42");
+    }
+
+    #[test]
+    fn cancel_type_choices_match_rnatui() {
+        let field = menu_field(
+            "cancel_type",
+            ["Immediate", "End of Billing Period"]
+                .into_iter()
+                .map(|value| Choice {
+                    label: value.to_string(),
+                    value: value.to_string(),
+                })
+                .collect(),
+            false,
+        );
+        let FieldKind::Menu { options, loaded, .. } = field.kind else {
+            panic!("cancel_type is a menu");
+        };
+        assert!(loaded);
+        assert_eq!(
+            options
+                .iter()
+                .map(|choice| choice.value.as_str())
+                .collect::<Vec<_>>(),
+            ["Immediate", "End of Billing Period"]
+        );
+    }
+
+    fn pane_widths(panes: &pane_grid::State<Side>) -> (f32, f32) {
+        let regions = panes
+            .layout()
+            .pane_regions(8.0, iced::Size::new(1000.0, 400.0));
+        let widths: Vec<f32> = regions.values().map(|region| region.width).collect();
+        assert_eq!(widths.len(), 2);
+        (widths[0], widths[1])
+    }
 }
