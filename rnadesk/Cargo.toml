@@ -14,7 +14,7 @@ dark-light = "3.0"
 iced = { version = "0.13.1", default-features = false, features = ["tokio", "tiny-skia", "advanced"] }
 keyring = { version = "4.2.0", default-features = false, features = ["v1", "apple-native-keyring-store", "zbus-secret-service-keyring-store"] }
 rfd = "0.15"
-rnaapi = { path = "../rnaapi_lib", version = "2.3.4" }
+rnaapi = { path = "../rnaapi_lib", version = "2.3.5" }
 serde = { version = "1.0.228", features = ["derive"] }
 serde_yaml = "0.9.34"
 tokio = { version = "1.48.0", features = ["macros", "rt-multi-thread"] }

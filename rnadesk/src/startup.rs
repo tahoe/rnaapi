@@ -28,8 +28,8 @@ use iced::window::raw_window_handle::WindowHandle;
 /// winit `WindowAttributesExtX11::with_name` and
 /// `WindowAttributesExtWayland::with_name`. Both calls use that string as
 /// the general name. winit stores the general name as the X11 class and as
-/// the Wayland app id. The default id is an empty string, which matches
-/// neither `rnadesk` nor the launcher name `rnadesk-launch`.
+/// the Wayland app id. The default id is an empty string, which does not
+/// match `rnadesk`.
 ///
 /// `packaging/rnadesk.desktop` sets `StartupWMClass` to this value.
 pub const DESKTOP_APP_ID: &str = "rnadesk";
@@ -38,8 +38,8 @@ static COMPLETED: AtomicBool = AtomicBool::new(false);
 
 /// Finish GNOME's startup sequence for this mapped window.
 ///
-/// The launcher leaves `DESKTOP_STARTUP_ID` and `XDG_ACTIVATION_TOKEN` in
-/// the environment. This reads them and does not unset them.
+/// GNOME leaves `DESKTOP_STARTUP_ID` and `XDG_ACTIVATION_TOKEN` in the
+/// environment of the desktop launch. This reads them and does not unset them.
 pub fn complete(handle: WindowHandle<'_>) {
     if COMPLETED.load(Ordering::Acquire) {
         return;
@@ -366,20 +366,7 @@ mod tests {
             line == format!("StartupWMClass={}", super::DESKTOP_APP_ID)
         }));
         assert!(desktop.lines().any(|line| line == "Icon=rnadesk"));
-        assert!(
-            desktop
-                .lines()
-                .any(|line| { line == "Exec=/usr/libexec/rnadesk-launch" })
-        );
-    }
-
-    #[test]
-    fn the_launcher_keeps_the_startup_environment() {
-        let script = include_str!("../../packaging/rnadesk-launch");
-        assert!(script.contains("export DESKTOP_STARTUP_ID"));
-        assert!(script.contains("export XDG_ACTIVATION_TOKEN"));
-        assert!(script.contains("exec /usr/bin/rnadesk \"$@\""));
-        assert!(!script.contains("unset DESKTOP_STARTUP_ID"));
-        assert!(!script.contains("unset XDG_ACTIVATION_TOKEN"));
+        assert!(desktop.lines().any(|line| line == "Exec=/usr/bin/rnadesk"));
+        assert!(!desktop.contains("rnadesk-launch"));
     }
 }

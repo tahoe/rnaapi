@@ -8,8 +8,11 @@ members = [
     "rnadesk",
 ]
 [workspace.package]
-version = "2.3.4"
+version = "2.3.5"
 license = "GPL-3.0-only"
 edition = "2024"
 description = "NetActuate API client library and cli program"
 repository = "https://github.com/tahoe/rnaapi"
+
+[patch.crates-io]
+iced_winit = { path = "vendor/iced_winit" }
